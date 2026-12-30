@@ -4,6 +4,7 @@ import ModeToggle from '../components/ModeToggle';
 import TerminalWindow from '../components/TerminalWindow';
 import RadarChart from '../components/charts/RadarChart';
 import BarChart from '../components/charts/BarChart';
+import DataNotice from '../components/DataNotice';
 
 function HeatmapCell({ value }) {
   const abs = Math.abs(value);
@@ -55,13 +56,17 @@ export default function Analysis({ mode, setMode }) {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setPropagation(null);
+    setShocks(null);
+    setRadar(null);
     Promise.all([
-      api.propagation(period, 0.06, mode, startDate, endDate, 'z_score'),
-      api.shocks(period, 0.06, mode, startDate, endDate, 'z_score'),
-      api.radar('', period, mode, startDate, endDate),
-      api.algorithms(),
+      api.propagation(period, 0.06, mode, startDate, endDate, 'z_score', controller.signal),
+      api.shocks(period, 0.06, mode, startDate, endDate, 'z_score', controller.signal),
+      api.radar('NIFTY,Gold,Silver,BrentOil', period, mode, startDate, endDate, controller.signal),
+      api.algorithms(controller.signal),
     ]).then(([prop, sh, rad, alg]) => {
       setPropagation(prop);
       setShocks(sh);
@@ -69,9 +74,14 @@ export default function Analysis({ mode, setMode }) {
       setAlgorithms(alg.algorithms || []);
       setLoading(false);
     }).catch((e) => {
+      if (e.name === 'AbortError') return;
+      setPropagation(null);
+      setShocks(null);
+      setRadar(null);
       setError(e?.message || 'Failed to run cross-asset analysis.');
       setLoading(false);
     });
+    return () => controller.abort();
   }, [mode, period, startDate, endDate]);
 
   useEffect(() => {
@@ -93,6 +103,7 @@ export default function Analysis({ mode, setMode }) {
   return (
     <div className="page-container">
       <TerminalWindow title="~/system-analysis">
+        <DataNotice data={propagation || shocks} />
         <div className="telemetry-header-row" style={{ marginBottom: 20 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
             <span className="badge badge-blue" style={{ fontWeight: 800 }}>Cross-asset view</span>
@@ -105,7 +116,7 @@ export default function Analysis({ mode, setMode }) {
               <button
                 key={p}
                 className={`chart-tab ${period === p ? 'active' : ''}`}
-                onClick={() => { setPeriod(p); setCustomRange(false); }}
+                onClick={() => { setPeriod(p); setCustomRange(false); setStartDate(getPeriodStart(p)); setEndDate(today); }}
                 style={{ padding: '4px 8px', fontSize: '0.72rem' }}
               >
                 {p}
@@ -207,6 +218,7 @@ export default function Analysis({ mode, setMode }) {
                   months={shockAssets}
                   returns={shockCounts}
                   asset="Shocks"
+                  unit="count"
                 />
               </div>
             </div>
@@ -217,7 +229,7 @@ export default function Analysis({ mode, setMode }) {
                 Multi-asset comparison
               </div>
               <div className="panel-card" style={{ padding: 20 }}>
-                <RadarChart assets={(radar?.assets || []).slice(0, 6)} />
+                <RadarChart assets={radar?.assets || []} />
               </div>
             </div>
 

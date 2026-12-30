@@ -2,7 +2,7 @@ import React from 'react';
 
 export default function ModeToggle({ mode, setMode }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', rowGap: 6, columnGap: 10, minWidth: 0 }}>
       <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 600 }}>DATA:</span>
       <div className="mode-toggle">
         <button
@@ -20,7 +20,7 @@ export default function ModeToggle({ mode, setMode }) {
       </div>
       {mode === 'live' && (
         <span style={{ fontSize: '0.75rem', color: 'var(--red)', fontWeight: 600 }}>
-          Fetching fresh from market
+          Fresh data (max 5 min cache)
         </span>
       )}
       {mode === 'historical' && (

@@ -36,8 +36,8 @@ export default function AreaChart({ asset, dates = [], prices = [] }) {
           backgroundColor: '#fffefa',
         borderColor: color,
         borderWidth: 1,
-        titleColor: '#f0f4ff',
-        bodyColor: '#8b92a5',
+        titleColor: '#1d2522',
+        bodyColor: '#4b5563',
         padding: 12,
         callbacks: {
           label: ctx => ` ${ctx.parsed.y.toFixed(2)} (base 100)`,

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { api, PERIODS, exportToCSV, toLocalDate } from '../utils/api';
 import ModeToggle from '../components/ModeToggle';
 import TerminalWindow from '../components/TerminalWindow';
+import DataNotice from '../components/DataNotice';
 
 const TICKER_MAP = {
   NIFTY:      '[^NSEI]',
@@ -61,14 +62,19 @@ export default function Dashboard({ mode, setMode }) {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
-    api.summary(period, mode, startDate, endDate)
+    setData(null);
+    api.summary(period, mode, startDate, endDate, controller.signal)
       .then(d => { setData(d); setLoading(false); })
-      .catch(e => { 
+      .catch(e => {
+        if (e.name === 'AbortError') return;
+        setData(null);
         setError(e.message || 'Failed to load market data.');
         setLoading(false);
       });
+    return () => controller.abort();
   }, [mode, period, startDate, endDate]);
 
   useEffect(() => {
@@ -77,6 +83,8 @@ export default function Dashboard({ mode, setMode }) {
       setEndDate(today);
     }
   }, [period, customRange, today]);
+
+  const formatVol = (v) => (v == null ? 'Not enough data' : `${Number(v).toFixed(2)}%`);
 
   const handleExportCSV = () => {
     if (!data?.assets?.length) {
@@ -90,7 +98,7 @@ export default function Dashboard({ mode, setMode }) {
       a.price,
       a.change_pct.toFixed(2),
       a.week_change_pct.toFixed(2),
-      a.volatility_pct.toFixed(2),
+      a.volatility_pct == null ? '' : a.volatility_pct.toFixed(2),
     ]);
     exportToCSV(`marketpulse-dashboard-${toLocalDate()}.csv`, headers, rows);
   };
@@ -117,7 +125,7 @@ export default function Dashboard({ mode, setMode }) {
                 <button
                   key={p}
                   className={`chart-tab ${period === p ? 'active' : ''}`}
-                  onClick={() => { setPeriod(p); setCustomRange(false); }}
+                  onClick={() => { setPeriod(p); setCustomRange(false); setStartDate(getPeriodStart(p)); setEndDate(today); }}
                   style={{ padding: '4px 8px', fontSize: '0.72rem' }}
                 >
                   {p}
@@ -130,6 +138,8 @@ export default function Dashboard({ mode, setMode }) {
             </button>
           </div>
         </div>
+
+        <DataNotice data={data} />
 
         {error && (
           <div className="error-box" style={{ margin: '16px' }}>
@@ -176,16 +186,18 @@ export default function Dashboard({ mode, setMode }) {
                         {changeSign}{asset.change_pct.toFixed(2)}%
                       </td>
                       <td>
-                        <span style={{ marginRight: 8 }}>{asset.volatility_pct.toFixed(2)}%</span>
-                        <div className="progress-bar-container">
-                          <div 
-                            className="progress-bar-fill" 
-                            style={{ 
-                              width: `${Math.min(asset.volatility_pct, 100)}%`,
-                              background: asset.volatility_pct > 30 ? 'var(--red)' : asset.volatility_pct > 15 ? 'var(--gold)' : 'var(--green)'
-                            }} 
-                          />
-                        </div>
+                        <span style={{ marginRight: 8 }}>{formatVol(asset.volatility_pct)}</span>
+                        {asset.volatility_pct != null && (
+                          <div className="progress-bar-container">
+                            <div 
+                              className="progress-bar-fill" 
+                              style={{ 
+                                width: `${Math.min(asset.volatility_pct, 100)}%`,
+                                background: asset.volatility_pct > 30 ? 'var(--red)' : asset.volatility_pct > 15 ? 'var(--gold)' : 'var(--green)'
+                              }} 
+                            />
+                          </div>
+                        )}
                       </td>
                       <td>{getSystemLogic(asset.change_pct)}</td>
                       <td>
@@ -211,16 +223,21 @@ export default function Dashboard({ mode, setMode }) {
                   const changeColor = asset.change_pct >= 0 ? 'var(--green)' : 'var(--red)';
                   
                   return (
-                    <div key={asset.name} className="mobile-asset-card" onClick={() => navigate(`/asset/${asset.name}`)}>
+                    <button
+                      key={asset.name}
+                      type="button"
+                      className="mobile-asset-card"
+                      onClick={() => navigate(`/asset/${asset.name}`)}
+                    >
                       <div className="mac-header">
                         <div className="mac-title">{asset.name} <span className="mac-ticker">{ticker}</span></div>
                         <div className="mac-price">{priceStr}</div>
                       </div>
                       <div className="mac-body">
                         <div className="mac-delta" style={{ color: changeColor, fontWeight: 'bold' }}>{changeSign}{asset.change_pct.toFixed(2)}%</div>
-                        <div className="mac-vol">Vol: {asset.volatility_pct.toFixed(2)}%</div>
+                        <div className="mac-vol">Vol: {formatVol(asset.volatility_pct)}</div>
                       </div>
-                    </div>
+                    </button>
                   )
             })}
           </div>
@@ -249,7 +266,10 @@ export default function Dashboard({ mode, setMode }) {
             <div>
               <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>AVERAGE_VOLATILITY</div>
               <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--gold)' }}>
-                {(data.assets.reduce((s, a) => s + (a.volatility_pct || 0), 0) / data.assets.length).toFixed(2)}%
+                {(() => {
+                  const vols = data.assets.filter(a => a.volatility_pct != null);
+                  return vols.length ? `${(vols.reduce((s, a) => s + a.volatility_pct, 0) / vols.length).toFixed(2)}%` : 'Not enough data';
+                })()}
               </div>
             </div>
           </div>

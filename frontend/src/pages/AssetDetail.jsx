@@ -10,7 +10,7 @@ import BarChart from '../components/charts/BarChart';
 import AreaChart from '../components/charts/AreaChart';
 import CandlestickChart from '../components/charts/CandlestickChart';
 import ScatterChart from '../components/charts/ScatterChart';
-import RadarChart from '../components/charts/RadarChart';
+import DataNotice from '../components/DataNotice';
 
 const CHART_TYPES = [
   { id: 'line',        label: 'Line',        desc: 'Price history over time' },
@@ -18,7 +18,6 @@ const CHART_TYPES = [
   { id: 'area',        label: 'Area',        desc: 'Cumulative performance' },
   { id: 'candlestick', label: 'Candles',    desc: 'OHLC detail' },
   { id: 'scatter',     label: 'Scatter',     desc: 'Volatility vs Return' },
-  { id: 'radar',       label: 'Radar',      desc: 'Multi-metric comparison' },
 ];
 
 export default function AssetDetail({ mode, setMode }) {
@@ -52,30 +51,45 @@ export default function AssetDetail({ mode, setMode }) {
   const [barData,     setBarData]     = useState(null);
   const [ohlcData,    setOhlcData]    = useState(null);
   const [scatterData, setScatterData] = useState(null);
-  const [radarData,   setRadarData]   = useState(null);
   const [probData,    setProbData]    = useState(null);
+  const [dataMeta,    setDataMeta]    = useState(null);
   const [loading,     setLoading]     = useState(true);
   const [error,       setError]       = useState(null);
 
   const color = ASSET_COLORS[name] || '#00d4aa';
 
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
-    api.assetDetail(name, period, mode, startDate, endDate)
+    setPriceData(null);
+    setBarData(null);
+    setOhlcData(null);
+    setScatterData(null);
+    setProbData(null);
+    setDataMeta(null);
+    api.assetDetail(name, period, mode, startDate, endDate, controller.signal)
       .then((data) => {
         setPriceData(data.price_history);
         setBarData(data.monthly_returns);
         setOhlcData(data.ohlc);
         setScatterData(data.scatter);
-        setRadarData(data.radar);
         setProbData(data.probability);
+        setDataMeta({ data_as_of: data.data_as_of, from_snapshot: data.from_snapshot });
         setLoading(false);
       })
       .catch((e) => {
+        if (e.name === 'AbortError') return;
+        setPriceData(null);
+        setBarData(null);
+        setOhlcData(null);
+        setScatterData(null);
+        setProbData(null);
+        setDataMeta(null);
         setError(e?.message || 'Failed to load asset analytics.');
         setLoading(false);
       });
+    return () => controller.abort();
   }, [name, mode, period, startDate, endDate]);
 
   useEffect(() => {
@@ -94,13 +108,11 @@ export default function AssetDetail({ mode, setMode }) {
       case 'bar':
         return <BarChart asset={name} months={barData?.months || []} returns={barData?.returns || []} />;
       case 'area':
-        return <AreaChart asset={name} dates={priceData?.dates || []} prices={priceData?.prices || []} />;
+        return <AreaChart asset={name} dates={priceData?.dates || []} prices={priceData?.normalized || []} />;
       case 'candlestick':
         return <CandlestickChart asset={name} candles={ohlcData?.candles || []} />;
       case 'scatter':
         return <ScatterChart asset={name} points={scatterData?.points || []} />;
-      case 'radar':
-        return <RadarChart assets={radarData?.assets || []} />;
       default:
         return null;
     }
@@ -113,6 +125,7 @@ export default function AssetDetail({ mode, setMode }) {
       </button>
 
       <TerminalWindow title={`~/asset-detail // name: ${name.toLowerCase()}`}>
+        <DataNotice data={dataMeta} />
         {/* Hero */}
         <div className="detail-hero fade-up">
           <div className="detail-icon-big" style={{ background: `${color}18`, borderColor: color, border: '1px solid' }}>
@@ -155,7 +168,7 @@ export default function AssetDetail({ mode, setMode }) {
           <ModeToggle mode={mode} setMode={setMode} />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {PERIODS.map(p => (
-              <button key={p} className={`chart-tab ${period === p ? 'active' : ''}`} onClick={() => { setPeriod(p); setCustomRange(false); }}>
+              <button key={p} className={`chart-tab ${period === p ? 'active' : ''}`} onClick={() => { setPeriod(p); setCustomRange(false); setStartDate(getPeriodStart(p)); setEndDate(today); }}>
                 {p}
               </button>
             ))}
@@ -210,8 +223,8 @@ export default function AssetDetail({ mode, setMode }) {
               { label: 'Current Price',  value: `${priceData.currency === 'INR' ? '₹' : '$'}${formatPrice(priceData.current_price)}`, highlight: true },
               { label: 'Total Return',   value: formatPct(priceData.total_return_pct) },
               { label: 'Win Days %',     value: probData ? `${probData.probability_positive_pct}%` : '—' },
-              { label: 'Annualized Vol', value: probData ? `${probData.annualized_volatility_pct}%` : '—' },
-              { label: '30-day Trend',   value: probData ? formatPct(probData.trend_30d_pct) : '—' },
+              { label: 'Annualized Vol', value: probData && probData.annualized_volatility_pct != null ? `${probData.annualized_volatility_pct}%` : 'Not enough data' },
+              { label: '30-day Trend',   value: probData && probData.trend_30d_pct != null ? formatPct(probData.trend_30d_pct) : 'Not enough data' },
             ].map(s => (
               <div key={s.label} className="panel-card" style={{ padding: '14px' }}>
                 <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: 6, textTransform: 'uppercase' }}>

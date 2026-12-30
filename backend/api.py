@@ -7,10 +7,11 @@ from functools import wraps
 import hashlib
 import json
 import logging
+import math
 import os
 import sys
 import traceback
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone, timedelta
 
 from flask import Flask, jsonify, request
 from flask_cors import CORS
@@ -32,12 +33,13 @@ from data_loader import (
     save_to_cache,
     load_with_stale_fallback,
     _load_snapshot,
+    get_last_data_info,
 )
 from utils import safe_float
 from features import process_price_data
 from shock_detector import detect_shocks
 from propagation_model import analyze_shock_propagation, summarize_propagation
-from simulator import build_relationship_map, simulate_shock
+from simulator import build_directional_relationship_maps, build_relationship_map, simulate_shock
 
 app = Flask(__name__)
 logging.basicConfig(level=os.getenv('LOG_LEVEL', 'INFO'))
@@ -51,11 +53,29 @@ limiter = Limiter(
 
 
 
+class ApiInputError(Exception):
+    pass
+
+
+def parse_finite_number(value, name, default=None):
+    if value is None:
+        value = default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ApiInputError(f'{name} must be a number')
+    if not math.isfinite(number):
+        raise ApiInputError(f'{name} must be a finite number')
+    return number
+
+
 def safe_endpoint(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
+        except ApiInputError as e:
+            return jsonify({'error': str(e)}), 400
         except ValueError as e:
             return jsonify({
                 "error": "no_data",
@@ -241,10 +261,12 @@ def fetch_core_closes(
     start: str = None,
     end: str = None
 ) -> pd.DataFrame:
-    """Fetch close prices for the core assets using master cache."""
+    """Fetch close prices for the four core assets using master cache."""
     from data_loader import get_price_data, DEFAULT_TICKERS, _normalize_dataframe
     master = get_price_data(start_date=start, end_date=end, mode=mode)
-    return _normalize_dataframe(master, DEFAULT_TICKERS)
+    closes = _normalize_dataframe(master, DEFAULT_TICKERS)
+    core = [asset for asset in CORE_ASSETS if asset in closes.columns]
+    return closes[core].dropna(how='all')
 
 
 def flatten_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -303,6 +325,25 @@ def probability_positive(returns_series: pd.Series, window: int = 60) -> float:
     if len(recent) == 0:
         return 50.0
     return round(safe_float((recent > 0).sum() / len(recent) * 100), 1)
+
+
+def monthly_returns_from_close(close: pd.Series) -> pd.Series:
+    """Month-end to month-end percentage returns from a close series."""
+    monthly = close.resample('ME').last().dropna()
+    return monthly.pct_change().dropna() * 100
+
+
+MIN_SHOCK_EVENTS = 5
+SIMULATOR_MIN_YEARS = 5
+
+
+def data_meta() -> dict:
+    info = get_last_data_info()
+    return {
+        'data_as_of': info.get('as_of'),
+        'from_snapshot': bool(info.get('from_snapshot')),
+        'from_fallback': bool(info.get('from_fallback')),
+    }
 
 
 def market_context(vol: float, trend_30d: float, prob: float) -> dict:
@@ -452,11 +493,11 @@ def get_algorithms():
         'algorithms': [
             {
                 'name': 'Shock detector',
-                'description': 'Identifies strong daily moves using the selected threshold and flags them as market shocks.',
+                'description': 'Identifies strong daily moves using a fixed percentage threshold or a z-score. Scenarios use z-score detection by default.',
             },
             {
                 'name': 'Propagation model',
-                'description': 'Examines the following trading days to measure how shocks ripple into related assets.',
+                'description': 'Examines each target asset\'s next three trading days after a shock. Positive and negative shocks are kept in separate maps.',
             },
             {
                 'name': 'Portfolio signal',
@@ -467,8 +508,8 @@ def get_algorithms():
                 'description': 'No predictive ML model is currently served. Historical calculations remain explicitly educational until walk-forward validation is available.',
             },
         ],
-        'data_source': 'Yahoo Finance',
-        'notes': 'All pricing uses actual trading session data and adjusts for weekends and market holidays. NSE and Nasdaq are reference sources only; quotes are not automatically cross-verified.',
+        'data_source': 'Yahoo Finance (offline snapshots are the last fallback)',
+        'notes': 'Historical mode caches data for up to 24 hours; live mode uses a five-minute cache. Empty or partial downloads are not cached. Returns use each asset\'s own trading days. NSE and Nasdaq are reference sources only; quotes are not automatically cross-verified.',
     })
 
 
@@ -497,10 +538,27 @@ def get_summary():
     end    = request.args.get('end')
     mode   = request.args.get('mode', 'historical')
 
+    # Fetch enough earlier history so short periods still have a daily change,
+    # a five-day change, and a trailing 30-return volatility for every asset.
+    hist_start = start
+    if start:
+        try:
+            hist_start = (datetime.strptime(start, '%Y-%m-%d') - timedelta(days=60)).strftime('%Y-%m-%d')
+        except ValueError:
+            hist_start = start
+
+    # Load the shared price table once for this request, then slice per ticker.
+    from data_loader import get_price_data
+    master = get_price_data(start_date=hist_start, end_date=end, mode=mode)
+    master_cols = master.columns.get_level_values(1) if isinstance(master.columns, pd.MultiIndex) else []
+
     results = []
     for name, ticker in TICKERS.items():
         try:
-            df = fetch_ticker_df(ticker, period=period, mode=mode, start=start, end=end)
+            if isinstance(master.columns, pd.MultiIndex) and ticker in master_cols:
+                df = master.xs(ticker, level=1, axis=1)
+            else:
+                continue
             df = flatten_columns(df)
             if df.empty or 'Close' not in df.columns:
                 continue
@@ -515,7 +573,7 @@ def get_summary():
             wk_chg   = (current - week_ago) / week_ago * 100
 
             returns = close.pct_change().dropna()
-            vol = safe_float(returns.rolling(30).std().iloc[-1] * np.sqrt(252) * 100) if len(returns) >= 30 else 0
+            vol = round(safe_float(returns.rolling(30).std().iloc[-1] * np.sqrt(252) * 100), 2) if len(returns) >= 30 else None
 
             # 7-day sparkline
             sparkline = [round(safe_float(p), 4) for p in close.tail(7).values]
@@ -532,7 +590,7 @@ def get_summary():
                 'price': round(current, 4),
                 'change_pct': round(chg_pct, 2),
                 'week_change_pct': round(wk_chg, 2),
-                'volatility_pct': round(vol, 2),
+                'volatility_pct': vol,
                 'sparkline': sparkline,
                 'last_updated': datetime.now().strftime('%Y-%m-%d %H:%M'),
                 'mode': mode,
@@ -543,7 +601,7 @@ def get_summary():
     if not results:
         raise ValueError("No price data available — Yahoo Finance returned nothing")
 
-    return jsonify({'assets': results, 'mode': mode, 'categories': CATEGORIES, 'category_icons': CATEGORY_ICONS})
+    return jsonify({'assets': results, 'mode': mode, 'categories': CATEGORIES, 'category_icons': CATEGORY_ICONS, **data_meta()})
 
 
 @app.route('/api/asset-detail', methods=['GET'])
@@ -594,12 +652,10 @@ def get_asset_detail():
             ]
         })
         
-    # 3. Monthly Returns
-    df_mon = df.copy()
-    df_mon['Month'] = df_mon.index.to_period('M')
-    monthly = df_mon.groupby('Month')['Close'].apply(lambda x: (x.iloc[-1] / x.iloc[0]) - 1).dropna() * 100
+    # 3. Monthly Returns (month-end to month-end, shared with /api/monthly-returns)
+    monthly = monthly_returns_from_close(close)
     monthly_returns = {
-        'months':  [str(m) for m in monthly.index],
+        'months':  [str(m)[:7] for m in monthly.index],
         'returns': [round(safe_float(r), 2)   for r in monthly.values],
     }
     
@@ -611,7 +667,7 @@ def get_asset_detail():
     }
     
     # 5. Radar
-    if len(close) >= 30:
+    if len(returns) >= 30:
         vol = safe_float(returns.rolling(30).std().iloc[-1] * np.sqrt(252) * 100)
         ann_return = safe_float(returns.mean() * 252 * 100)
         total_return = safe_float((close.iloc[-1] - close.iloc[0]) / close.iloc[0] * 100)
@@ -637,9 +693,10 @@ def get_asset_detail():
     loss_days = int((recent < 0).sum())
     prob     = probability_positive(returns, window)
     
-    vol      = safe_float(returns.rolling(30).std().iloc[-1] * (252**0.5)) if len(returns) >= 30 else 0.2
-    trend30  = safe_float(returns.tail(30).sum()) if len(returns) >= 30 else 0
-    suggestion = market_context(vol, trend30, prob)
+    has_enough = len(returns) >= 30
+    vol      = safe_float(returns.rolling(30).std().iloc[-1] * (252**0.5)) if has_enough else None
+    trend30  = safe_float(returns.tail(30).sum()) if has_enough else None
+    suggestion = market_context(vol, trend30, prob) if has_enough else None
     
     roll_prob = returns.rolling(30).apply(lambda x: (x > 0).mean() * 100).dropna()
     
@@ -648,11 +705,12 @@ def get_asset_detail():
         'win_days': win_days,
         'loss_days': loss_days,
         'window_days': window,
-        'annualized_vol_pct': round(vol * 100, 2),
-        'trend_30d_pct': round(trend30 * 100, 2),
-        'suggestion_title': suggestion['risk_level'],
-        'suggestion_color': suggestion['risk_color'],
-        'suggestion_text': suggestion['action'],
+        'annualized_volatility_pct': round(vol * 100, 2) if vol is not None else None,
+        'trend_30d_pct': round(trend30 * 100, 2) if trend30 is not None else None,
+        'suggestion': suggestion,
+        'suggestion_title': suggestion['risk_level'] if suggestion else None,
+        'suggestion_color': suggestion['risk_color'] if suggestion else None,
+        'suggestion_text': suggestion['action'] if suggestion else None,
         'historical_trend': [
             {'date': str(d.date()), 'prob': round(safe_float(p), 1)} 
             for d, p in zip(roll_prob.index[::5], roll_prob.values[::5])
@@ -669,7 +727,8 @@ def get_asset_detail():
         'monthly_returns': monthly_returns,
         'scatter': scatter,
         'radar': radar,
-        'probability': prob_val
+        'probability': prob_val,
+        **data_meta(),
     })
 
 
@@ -713,6 +772,7 @@ def get_price_history():
         'start_price':       round(safe_float(close.iloc[0]), 4),
         'total_return_pct':  round((safe_float(close.iloc[-1]) - safe_float(close.iloc[0])) / safe_float(close.iloc[0]) * 100, 2),
         'last_updated': datetime.now().strftime('%Y-%m-%d %H:%M IST'),
+        **data_meta(),
     })
 
 
@@ -756,7 +816,7 @@ def get_ohlc():
         for date, row in df.iterrows()
     ]
 
-    return jsonify({'asset': asset, 'ticker': ticker, 'mode': mode, 'candles': candles})
+    return jsonify({'asset': asset, 'ticker': ticker, 'mode': mode, 'candles': candles, **data_meta()})
 
 
 @app.route('/api/monthly-returns', methods=['GET'])
@@ -782,14 +842,14 @@ def get_monthly_returns():
     if len(close) == 0:
         raise ValueError("No close price data available")
 
-    monthly = close.resample('ME').last()
-    monthly_ret = monthly.pct_change().dropna() * 100
+    monthly_ret = monthly_returns_from_close(close)
 
     return jsonify({
         'asset': asset,
         'mode': mode,
         'months':  [str(d)[:7]           for d in monthly_ret.index],
         'returns': [round(safe_float(r), 2)   for r in monthly_ret.values],
+        **data_meta(),
     })
 
 
@@ -824,6 +884,7 @@ def get_scatter():
         'asset': asset,
         'mode': mode,
         'points': [{'x': round(safe_float(r['v']), 4), 'y': round(safe_float(r['r']), 4)} for _, r in combo.iterrows()],
+        **data_meta(),
     })
 
 
@@ -836,7 +897,7 @@ def get_radar():
     end    = request.args.get('end')
     mode   = request.args.get('mode', 'historical')
     assets_param = request.args.get('assets', '')
-    selected = assets_param.split(',') if assets_param else list(TICKERS.keys())
+    selected = assets_param.split(',') if assets_param else list(CORE_ASSETS)
 
     data = []
     for name in selected:
@@ -871,7 +932,7 @@ def get_radar():
     if not data:
         raise ValueError("No price data available — Yahoo Finance returned nothing")
 
-    return jsonify({'mode': mode, 'assets': data})
+    return jsonify({'mode': mode, 'assets': data, **data_meta()})
 
 
 @app.route('/api/probability', methods=['GET'])
@@ -907,10 +968,11 @@ def get_probability():
     returns = close.pct_change().dropna()
 
     prob     = probability_positive(returns, window)
-    vol      = safe_float(returns.rolling(30).std().iloc[-1] * np.sqrt(252)) if len(returns) >= 30 else 0.2
-    trend30  = safe_float(returns.tail(30).sum()) if len(returns) >= 30 else 0
+    has_enough = len(returns) >= 30
+    vol      = safe_float(returns.rolling(30).std().iloc[-1] * np.sqrt(252)) if has_enough else None
+    trend30  = safe_float(returns.tail(30).sum()) if has_enough else None
 
-    suggestion = market_context(vol, trend30, prob)
+    suggestion = market_context(vol, trend30, prob) if has_enough else None
 
     recent = returns.tail(window)
     win_days  = int((recent > 0).sum())
@@ -927,13 +989,14 @@ def get_probability():
         'win_days': win_days,
         'loss_days': loss_days,
         'window_days': window,
-        'annualized_volatility_pct': round(vol * 100, 2),
-        'trend_30d_pct': round(trend30 * 100, 2),
+        'annualized_volatility_pct': round(vol * 100, 2) if vol is not None else None,
+        'trend_30d_pct': round(trend30 * 100, 2) if trend30 is not None else None,
         'suggestion': suggestion,
         'rolling_probability': {
             'dates':  [str(d)[:10]          for d in roll_prob.index],
             'values': [round(safe_float(v), 1)   for v in roll_prob.values],
         },
+        **data_meta(),
     })
 
 
@@ -944,10 +1007,7 @@ def get_shocks():
     period    = request.args.get('period', '1y')
     start     = request.args.get('start')
     end       = request.args.get('end')
-    try:
-        threshold = safe_float(request.args.get('threshold', 0.06))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'threshold must be a number'}), 400
+    threshold = parse_finite_number(request.args.get('threshold'), 'threshold', 0.06)
 
     if threshold <= 0 or threshold > 1:
         return jsonify({'error': 'threshold must be between 0 and 1'}), 400
@@ -973,14 +1033,16 @@ def get_shocks():
     if not shocks.empty:
         shocks['Date'] = shocks['Date'].astype(str)
 
+    meta = data_meta()
     result = {
         'mode': mode,
         'threshold': threshold,
         'detection_mode': detection_mode,
         'total_shocks': len(shocks),
         'shocks': shocks.to_dict(orient='records') if not shocks.empty else [],
+        **meta,
     }
-    if mode == 'historical':
+    if mode == 'historical' and not meta['from_snapshot'] and not meta['from_fallback']:
         _save_cache(cache_key, result)
 
     return jsonify(result)
@@ -993,10 +1055,7 @@ def get_propagation():
     period    = request.args.get('period', '1y')
     start     = request.args.get('start')
     end       = request.args.get('end')
-    try:
-        threshold = safe_float(request.args.get('threshold', 0.06))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'threshold must be a number'}), 400
+    threshold = parse_finite_number(request.args.get('threshold'), 'threshold', 0.06)
 
     if threshold <= 0 or threshold > 1:
         return jsonify({'error': 'threshold must be between 0 and 1'}), 400
@@ -1027,13 +1086,15 @@ def get_propagation():
         if src in matrix and tgt in matrix[src]:
             matrix[src][tgt] = round(safe_float(row['Avg_Impact']) * 100, 4)
 
+    meta = data_meta()
     result = {
         'mode': mode,
         'summary': summary.to_dict(orient='records'),
         'heatmap_matrix': matrix,
         'assets': assets,
+        **meta,
     }
-    if mode == 'historical':
+    if mode == 'historical' and not meta['from_snapshot'] and not meta['from_fallback']:
         _save_cache(cache_key, result)
 
     return jsonify(result)
@@ -1044,12 +1105,15 @@ def get_propagation():
 @safe_endpoint
 def simulate():
     """Simulate a shock on one of the 4 core assets."""
-    body      = request.get_json(silent=True) or {}
+    raw_body = request.get_data(as_text=True)
+    if raw_body and raw_body.strip():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
+    else:
+        body = {}
     asset     = body.get('asset', 'BrentOil')
-    try:
-        shock_pct = safe_float(body.get('shock_pct', 10))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'shock_pct must be a number'}), 400
+    shock_pct = parse_finite_number(body.get('shock_pct', 10), 'shock_pct', 10)
 
     if shock_pct < -100 or shock_pct > 100:
         return jsonify({'error': 'shock_pct must be between -100 and 100'}), 400
@@ -1057,39 +1121,105 @@ def simulate():
     start     = body.get('start')
     end       = body.get('end')
     mode      = body.get('mode', 'historical')
-    try:
-        threshold = safe_float(body.get('threshold', 0.06))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'threshold must be a number'}), 400
+    threshold = parse_finite_number(body.get('threshold', 0.06), 'threshold', 0.06)
     if threshold <= 0 or threshold > 1:
         return jsonify({'error': 'threshold must be between 0 and 1'}), 400
-    detection_mode = body.get('detection_mode', 'fixed_pct')
+    detection_mode = body.get('detection_mode', 'z_score')
     if detection_mode not in ('fixed_pct', 'z_score'):
         return jsonify({'error': 'detection_mode must be fixed_pct or z_score'}), 400
 
     if asset not in CORE_ASSETS:
         return jsonify({'error': f'Simulation only supports: {CORE_ASSETS}'}), 400
 
-    df = fetch_core_closes(period=period, mode=mode, start=start, end=end)
+    # Scenarios always look back at least five years so each result has
+    # enough historical shock events behind it.
+    today = date.today()
+    try:
+        min_start = today.replace(year=today.year - SIMULATOR_MIN_YEARS)
+    except ValueError:
+        min_start = today.replace(year=today.year - SIMULATOR_MIN_YEARS, day=28)
+    if start:
+        try:
+            effective_start = min(datetime.strptime(start, '%Y-%m-%d').date(), min_start).isoformat()
+        except ValueError:
+            effective_start = min_start.isoformat()
+    else:
+        effective_start = min_start.isoformat()
+
+    df = fetch_core_closes(period=period, mode=mode, start=effective_start, end=end)
     if df is None or df.empty:
         raise ValueError("No price data available — Yahoo Finance returned nothing")
 
     processed = process_price_data(df)
     shocks = detect_shocks(processed, threshold=threshold, mode=detection_mode)
-    propagation = analyze_shock_propagation(processed, shocks)
-    summary = summarize_propagation(propagation)
-    rel_map = build_relationship_map(summary)
 
-    shock_baseline = shocks['Return'].abs().median() if not shocks.empty else threshold
-    raw = simulate_shock(rel_map, asset, shock_pct / 100, baseline=safe_float(shock_baseline))
-    impacts = [
-        {
-            'target': k,
-            'impact_pct': round(v * 100, 4),
-            'direction': 'Positive' if v > 0 else 'Negative',
-        }
-        for k, v in raw.items() if k != 'error'
-    ]
+    direction = 'Positive' if shock_pct >= 0 else 'Negative'
+    message = None
+    impacts = []
+    shock_count = 0
+
+    if shocks.empty:
+        message = 'Not enough history: no historical shocks were detected for the selected period and criteria, so no scenario can be simulated.'
+    else:
+        propagation = analyze_shock_propagation(processed, shocks)
+        summary = summarize_propagation(propagation, include_direction=True)
+        directional_maps = build_directional_relationship_maps(summary)
+        rel_map = directional_maps.get(direction, {})
+
+        source_shocks = shocks[
+            (shocks['Asset'] == asset) & (shocks['Shock_Type'] == direction)
+        ]
+        shock_count = int(len(source_shocks))
+        if source_shocks.empty:
+            message = f'Not enough history: no historical {direction.lower()} shocks were detected for {asset} in the selected period.'
+        elif shock_count < MIN_SHOCK_EVENTS:
+            message = (
+                f'Not enough history: only {shock_count} historical {direction.lower()} shock '
+                f'events were found for {asset}. At least {MIN_SHOCK_EVENTS} are needed.'
+            )
+        elif asset not in rel_map:
+            message = f'No propagation relationships were found for {direction.lower()} shocks in {asset}.'
+        else:
+            baseline = safe_float(source_shocks['Return'].abs().median())
+            # The directional map already carries the typical sign; scale only
+            # by the requested shock magnitude relative to same-direction shocks.
+            raw = simulate_shock(rel_map, asset, abs(shock_pct) / 100, baseline=baseline)
+            if 'error' in raw:
+                message = raw['error']
+            else:
+                prop_dir = propagation
+                if 'Direction' in propagation.columns:
+                    prop_dir = propagation[propagation['Direction'] == direction]
+                target_counts = (
+                    prop_dir[prop_dir['Source_Asset'] == asset]
+                    .groupby('Target_Asset').size().to_dict()
+                )
+                for k, v in raw.items():
+                    if k == 'error':
+                        continue
+                    events = int(target_counts.get(k, 0))
+                    if events < MIN_SHOCK_EVENTS:
+                        impacts.append({
+                            'target': k,
+                            'impact_pct': None,
+                            'direction': None,
+                            'shock_events': events,
+                            'message': 'Not enough history',
+                        })
+                    else:
+                        impacts.append({
+                            'target': k,
+                            'impact_pct': round(v * 100, 4),
+                            'direction': 'Positive' if v > 0 else 'Negative',
+                            'shock_events': events,
+                        })
+                if not impacts:
+                    message = f'No propagation relationships were found for {direction.lower()} shocks in {asset}.'
+                elif all(i['impact_pct'] is None for i in impacts):
+                    message = (
+                        f'Not enough history: each target needs at least {MIN_SHOCK_EVENTS} '
+                        f'historical {direction.lower()} shock events.'
+                    )
 
     return jsonify({
         'source_asset': asset,
@@ -1097,7 +1227,13 @@ def simulate():
         'threshold': threshold,
         'detection_mode': detection_mode,
         'mode': mode,
+        'direction': direction,
+        'message': message,
         'impacts': impacts,
+        'shock_count': shock_count,
+        'min_shock_events': MIN_SHOCK_EVENTS,
+        'data_start': effective_start,
+        **data_meta(),
     })
 
 

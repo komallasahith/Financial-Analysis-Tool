@@ -3,17 +3,18 @@ import { api, toLocalDate } from '../utils/api';
 import ModeToggle from '../components/ModeToggle';
 import TerminalWindow from '../components/TerminalWindow';
 import BarChart from '../components/charts/BarChart';
+import DataNotice from '../components/DataNotice';
 
 const CORE_ASSETS = ['NIFTY', 'Gold', 'Silver', 'BrentOil'];
 
 export default function ShockSimulator({ mode, setMode }) {
   const today = toLocalDate();
-  const oneYearAgo = toLocalDate(new Date(Date.now() - 365 * 24 * 60 * 60 * 1000));
+  const fiveYearsAgo = toLocalDate(new Date(Date.now() - 5 * 365 * 24 * 60 * 60 * 1000));
 
   const [asset,       setAsset]       = useState('BrentOil');
   const [shockPct,    setShockPct]    = useState('');
   const [investAmount,setInvestAmount]= useState(1000);
-  const [startDate,   setStartDate]   = useState(oneYearAgo);
+  const [startDate,   setStartDate]   = useState(fiveYearsAgo);
   const [endDate,     setEndDate]     = useState(today);
   const [result,      setResult]      = useState(null);
   const [loading,     setLoading]     = useState(false);
@@ -26,7 +27,7 @@ export default function ShockSimulator({ mode, setMode }) {
     setError(null);
     setLoading(true);
     try {
-      const data = await api.simulate(asset, parseFloat(shockPct), mode, startDate, endDate);
+      const data = await api.simulate(asset, parseFloat(shockPct), mode, startDate, endDate, 0.06, 'z_score');
       setResult({ ...data, investAmount: Number(investAmount) });
     } catch (e) {
       setError('Simulation failed: ' + e.message);
@@ -36,17 +37,19 @@ export default function ShockSimulator({ mode, setMode }) {
   };
 
   const impacts  = result?.impacts || [];
-  const months   = impacts.map(i => i.target);
-  const returns  = impacts.map(i => i.impact_pct);
+  const numericImpacts = impacts.filter(i => typeof i.impact_pct === 'number');
+  const months   = numericImpacts.map(i => i.target);
+  const returns  = numericImpacts.map(i => i.impact_pct);
   const investment = result?.investAmount || 0;
   const sourcePosition = result ? investment * (1 + result.shock_pct / 100) : 0;
-  const maxImpact = impacts.reduce((m, i) => Math.max(m, Math.abs(i.impact_pct)), 0);
+  const maxImpact = numericImpacts.reduce((m, i) => Math.max(m, Math.abs(i.impact_pct)), 0);
 
   return (
     <div className="page-container">
       <TerminalWindow title="~/shock-propagation-simulator">
+        <DataNotice data={result} />
         <div className="telemetry-header-row" style={{ marginBottom: 20 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '16px', minWidth: 0 }}>
             <span className="badge badge-gold" style={{ fontWeight: 800 }}>Scenario lab</span>
             <span style={{ color: 'var(--terminal-green)', fontSize: '0.85rem', fontWeight: 'bold' }}>Shock propagation</span>
             <ModeToggle mode={mode} setMode={setMode} />
@@ -94,7 +97,7 @@ export default function ShockSimulator({ mode, setMode }) {
                 className="form-input"
                 type="date"
                 value={startDate}
-                max={endDate}
+                max={fiveYearsAgo}
                 onChange={e => setStartDate(e.target.value)}
               />
             </div>
@@ -122,7 +125,7 @@ export default function ShockSimulator({ mode, setMode }) {
           {error && <div className="error-box" style={{ marginTop: 16 }}>{error}</div>}
 
           <div style={{ marginTop: 16, fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-            Note: output is based on historical shock propagation and does not guarantee future performance.
+            Note: scenarios use at least 5 years of history. Output is based on historical shock propagation and does not guarantee future performance.
           </div>
         </div>
 
@@ -133,6 +136,21 @@ export default function ShockSimulator({ mode, setMode }) {
               Scenario results
             </div>
 
+            {result.message && (
+              <div className="panel-card" style={{ padding: 20, color: 'var(--text-secondary)', fontSize: '0.85rem', lineHeight: 1.6 }}>
+                {result.message}
+              </div>
+            )}
+
+            {result.shock_count != null && (
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                Shock events behind this result: <strong>{result.shock_count}</strong>
+                {result.min_shock_events ? ` (minimum needed: ${result.min_shock_events})` : ''}
+              </div>
+            )}
+
+            {numericImpacts.length > 0 && (
+              <>
             <div className="panel-card" style={{ padding: 20 }}>
               <div style={{ display: 'grid', gap: 18, gridTemplateColumns: 'repeat(auto-fit, minmax(200px,1fr))' }}>
                 <div>
@@ -164,29 +182,43 @@ export default function ShockSimulator({ mode, setMode }) {
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px,1fr))', gap: 14 }}>
               {impacts.map(imp => {
-                const isPos = imp.impact_pct >= 0;
-                const strength = maxImpact ? Math.abs(imp.impact_pct) / maxImpact : 0;
+                const hasNumber = typeof imp.impact_pct === 'number';
+                const isPos = hasNumber && imp.impact_pct >= 0;
+                const strength = hasNumber && maxImpact ? Math.abs(imp.impact_pct) / maxImpact : 0;
                 return (
                   <div key={imp.target} className="panel-card" style={{ padding: 16 }}>
                     <div style={{ fontSize: '0.8rem', fontWeight: 'bold', marginBottom: 4 }}>
                       {imp.target}
                     </div>
-                    <div style={{
-                      fontSize: '1.5rem', fontWeight: 'bold',
-                      color: isPos ? 'var(--green)' : 'var(--red)',
-                      marginBottom: 8,
-                    }}>
-                      {isPos ? '+' : ''}{imp.impact_pct.toFixed(3)}%
-                    </div>
-                    <div className="prob-bar-bg" style={{ marginBottom: 8 }}>
-                      <div className="prob-bar-fill" style={{
-                        width: `${strength * 100}%`,
-                        background: isPos ? 'var(--green)' : 'var(--red)',
-                      }} />
-                    </div>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                      EST. CHANGE: ${(investment * (imp.impact_pct / 100)).toFixed(2)}
-                    </div>
+                    {hasNumber ? (
+                      <>
+                        <div style={{
+                          fontSize: '1.5rem', fontWeight: 'bold',
+                          color: isPos ? 'var(--green)' : 'var(--red)',
+                          marginBottom: 8,
+                        }}>
+                          {isPos ? '+' : ''}{imp.impact_pct.toFixed(3)}%
+                        </div>
+                        <div className="prob-bar-bg" style={{ marginBottom: 8 }}>
+                          <div className="prob-bar-fill" style={{
+                            width: `${strength * 100}%`,
+                            background: isPos ? 'var(--green)' : 'var(--red)',
+                          }} />
+                        </div>
+                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                          EST. CHANGE: ${(investment * (imp.impact_pct / 100)).toFixed(2)}
+                        </div>
+                        {imp.shock_events != null && (
+                          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 4 }}>
+                            EVENTS: {imp.shock_events}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div style={{ fontSize: '0.95rem', fontWeight: 'bold', color: 'var(--text-secondary)' }}>
+                        Not enough history
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -202,17 +234,20 @@ export default function ShockSimulator({ mode, setMode }) {
                 average moves in other markets:
               </p>
               <ul style={{ marginTop: 8, paddingLeft: 20, lineHeight: 1.8, color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
-                {impacts.map(imp => (
+                {numericImpacts.map(imp => (
                   <li key={imp.target}>
                     <strong style={{ color: imp.impact_pct >= 0 ? 'var(--green)' : 'var(--red)' }}>
                       {imp.target}
                     </strong>
                     {' '}{imp.impact_pct >= 0 ? 'may rise' : 'may fall'} by approximately
                     {' '}<strong>{Math.abs(imp.impact_pct).toFixed(2)}%</strong>
+                    {imp.shock_events != null && ` (${imp.shock_events} historical events)`}
                   </li>
                 ))}
               </ul>
             </div>
+              </>
+            )}
           </div>
         )}
       </TerminalWindow>

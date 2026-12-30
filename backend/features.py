@@ -2,26 +2,48 @@ import pandas as pd
 import numpy as np
 
 
+def _own_series(series):
+    """Return one asset's observations on its own trading days."""
+    valid = series.dropna()
+    if valid.index.has_duplicates:
+        valid = valid[~valid.index.duplicated(keep='last')]
+    return valid
+
+
 # -------- RETURNS --------
 def calculate_daily_returns(df):
-    returns = df.pct_change()
-    returns.columns = [col + '_returns' for col in df.columns]
-    return returns
+    """Daily returns computed per asset on its own trading days."""
+    result = pd.DataFrame(index=df.index)
+    for col in df.columns:
+        valid = _own_series(df[col])
+        returns = valid / valid.shift(1) - 1
+        result[f"{col}_returns"] = returns.reindex(df.index)
+    return result
 
 
 # -------- VOLATILITY --------
 def calculate_rolling_volatility(df, window=30):
-    returns = df.pct_change()
-    volatility = returns.rolling(window=window).std() * np.sqrt(252)
-    volatility.columns = [col + '_volatility' for col in df.columns]
-    return volatility
+    """Rolling annualized standard deviation on each asset's own returns."""
+    result = pd.DataFrame(index=df.index)
+    for col in df.columns:
+        valid = _own_series(df[col])
+        returns = valid / valid.shift(1) - 1
+        volatility = returns.rolling(window=window).std() * np.sqrt(252)
+        result[f"{col}_volatility"] = volatility.reindex(df.index)
+    return result
 
 
 # -------- NORMALIZATION --------
 def normalize_prices(df):
-    normalized = (df / df.iloc[0]) * 100
-    normalized.columns = [col + '_normalized' for col in df.columns]
-    return normalized
+    result = pd.DataFrame(index=df.index)
+    for col in df.columns:
+        valid = _own_series(df[col])
+        if len(valid) == 0:
+            result[f"{col}_normalized"] = np.nan
+            continue
+        normalized = valid / valid.iloc[0] * 100
+        result[f"{col}_normalized"] = normalized.reindex(df.index)
+    return result
 
 
 # -------- MAIN PIPELINE --------
@@ -30,17 +52,17 @@ def process_price_data(df):
     if df is None or df.empty:
         raise ValueError("No price data available — Yahoo Finance returned nothing")
 
-    result = df.copy()
+    # Keep asynchronous asset calendars usable without inventing long runs of
+    # stale prices. Forward-fill prices only; never forward-fill returns,
+    # volatility, or normalized series.
+    prices = df.ffill(limit=3)
 
     returns = calculate_daily_returns(df)
     volatility = calculate_rolling_volatility(df)
     normalized = normalize_prices(df)
 
-    result = pd.concat([result, returns, volatility, normalized], axis=1)
-
-    # Keep asynchronous asset calendars usable without inventing long runs of
-    # stale prices. Feature-specific NaNs remain visible to downstream code.
-    result = result.ffill(limit=3).dropna(how='all')
+    result = pd.concat([prices, returns, volatility, normalized], axis=1)
+    result = result.dropna(how='all')
 
     return result
 

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import ModeToggle from '../components/ModeToggle';
 import TerminalWindow from '../components/TerminalWindow';
+import DataNotice from '../components/DataNotice';
 import { api, formatPrice, formatPct, toLocalDate } from '../utils/api';
 
 const STOCK_ASSETS = [
@@ -21,6 +22,7 @@ export default function TradeDemo({ mode, setMode }) {
   const [buyDate, setBuyDate] = useState(defaultBuyDate);
   const [result, setResult] = useState(null);
   const [quote, setQuote] = useState(null);
+  const [historyMeta, setHistoryMeta] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -39,13 +41,25 @@ export default function TradeDemo({ mode, setMode }) {
     setLoading(true);
     setResult(null);
     setQuote(null);
+    setHistoryMeta(null);
 
     try {
       const history = await api.priceHistory(asset, '1y', mode, buyDate, today);
       if (history.error) {
         throw new Error(history.error);
       }
-      const verified = await api.verify(asset);
+      setHistoryMeta({
+        data_as_of: history.data_as_of,
+        from_snapshot: history.from_snapshot,
+        from_fallback: history.from_fallback,
+      });
+      // A failed live quote check must not hide the historical result.
+      let verified = null;
+      try {
+        verified = await api.verify(asset);
+      } catch (verifyError) {
+        verified = null;
+      }
       if (!verified || verified.error) {
         setQuote(null);
       } else {
@@ -83,8 +97,9 @@ export default function TradeDemo({ mode, setMode }) {
   return (
     <div className="page-container">
       <TerminalWindow title="~/demo-trading">
+        <DataNotice data={historyMeta} />
         <div className="telemetry-header-row" style={{ marginBottom: 20 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '16px', minWidth: 0 }}>
             <span className="badge badge-green" style={{ fontWeight: 800 }}>Trade lab</span>
             <span style={{ color: 'var(--terminal-green)', fontSize: '0.85rem', fontWeight: 'bold' }}>Historical position check</span>
             <ModeToggle mode={mode} setMode={setMode} />

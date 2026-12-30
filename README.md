@@ -43,7 +43,7 @@ Use `/api/health` as the platform liveness check. `/api/ready` is an operational
 ## Main pages
 
 - **Overview**: latest quotes, daily and weekly movement, annualized volatility, and exportable rows.
-- **Asset detail**: price line, normalized performance area, monthly returns, OHLC candles, scatter, radar, and historical statistics.
+- **Asset detail**: price line, normalized performance area, monthly returns, OHLC candles, scatter, and historical statistics.
 - **Cross-asset**: shock frequency, propagation matrix, comparison radar, and method notes.
 - **Scenarios**: scale observed propagation relationships to a chosen shock.
 - **Trade lab**: educational historical position calculation for selected US stocks.
@@ -63,8 +63,10 @@ Yahoo Finance is the primary programmatic source. The app preserves `USD` for US
 - **Positive-day probability**: positive observed returns divided by returns in the selected trailing window.
 - **Fixed shock**: `abs(return) > threshold`.
 - **Z-score shock**: `return / rolling_std`, using a 60-observation window, at least 20 observations, and a default level of 3.
-- **Propagation**: mean target return over the next three available trading rows, excluding the shock row and incomplete windows.
-- **Scenario**: observed impact multiplied by `requested_shock / median_abs_detected_shock`.
+- **Monthly return**: month-end close divided by the previous month-end close minus 1, calculated by one shared function for the asset page and `/api/monthly-returns`.
+- **Insufficient history**: annualized volatility, 30-day trend, and investment insight return `null` when an asset has fewer than 30 daily returns; the UI shows "Not enough data".
+- **Propagation**: mean target return over the target asset's next three trading days, excluding the shock row and incomplete windows. Positive and negative shocks have separate maps, and returns use each asset's own trading days without forward-filling.
+- **Scenario**: uses the z-score detector by default, selects the map that matches the requested direction, and multiplies the observed impact by `abs(requested_shock) / median(abs(same-direction shocks in the source asset))`. If there are no shocks in that direction, the API returns a message.
 
 Feature and data-quality details are documented in [METHODOLOGY.md](METHODOLOGY.md) and in the in-app How it works page at `http://localhost:3001/how-it-works`.
 
@@ -86,18 +88,20 @@ Feature and data-quality details are documented in [METHODOLOGY.md](METHODOLOGY.
 - `ALLOWED_ORIGINS`: comma-separated browser origins.
 - `FLASK_HOST`, `FLASK_PORT`, `FLASK_DEBUG`: Flask runtime settings.
 - `CACHE_DIR`: cache directory, default `backend/cache`.
-- `CACHE_TTL_SECONDS`: cache lifetime, default `86400`.
+- `CACHE_TTL_SECONDS`: historical cache lifetime, default `86400` (24 hours).
+- `LIVE_CACHE_TTL_SECONDS`: live mode cache lifetime, default `300` (5 minutes).
 - `REACT_APP_API_BASE`: frontend API base URL.
 - `RATELIMIT_STORAGE_URI`: rate-limit store, default `memory://`; use shared Redis in multi-worker production.
 
 ## Engineering notes
 
-The backend cache uses versioned hashed Parquet/JSON files rather than pickle. If PyArrow is unavailable, DataFrame cache writes are skipped and the request continues with fresh data. Market calendars are asynchronous; the loader forward-fills at most three rows and drops only rows where all assets are missing. The API applies a global 120 requests-per-minute limit, with stricter limits on quote verification and simulation. The repository does not currently serve a predictive ML model or claim walk-forward ML validation, quote verification, or predictive performance.
+The backend fetches up to 10 years of history, including today. Live mode caches for about 5 minutes; historical mode caches for up to 24 hours. Empty or partial downloads are never cached, and the last good cache is used as a fallback. If Yahoo Finance is unreachable and no cache is valid, the loader falls back to the OHLC snapshots in `backend/data/snapshots/` and the UI shows a "data as of <date>" notice. The backend cache uses versioned hashed Parquet/JSON files rather than pickle. If PyArrow is unavailable, DataFrame cache writes are skipped and the request continues with fresh data. Market calendars are asynchronous; the loader forward-fills prices for at most three rows, never forward-fills returns or volatility, and drops only rows where all assets are missing. The API applies a global 120 requests-per-minute limit, with stricter limits on quote verification and simulation. The repository does not currently serve a predictive ML model or claim walk-forward ML validation, quote verification, or predictive performance.
 
 ## Validation
 
 ```powershell
 python -m py_compile backend\api.py backend\features.py backend\shock_detector.py backend\propagation_model.py backend\simulator.py
+python -m pytest backend\tests -q
 cd frontend
 npm run build
 ```

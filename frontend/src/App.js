@@ -10,6 +10,7 @@ import Analysis from './pages/Analysis';
 import ShockSimulator from './pages/ShockSimulator';
 import TradeDemo from './pages/TradeDemo';
 import HowItWorks from './pages/HowItWorks';
+import NotFound from './pages/NotFound';
 
 function AppRouter() {
   const navigate = useNavigate();
@@ -17,6 +18,7 @@ function AppRouter() {
   const [mode, setMode] = useState('historical');
 
   useEffect(() => {
+    if (window.location.pathname !== '/') return;
     const storedIntent = window.localStorage.getItem('marketpulse-intent');
     if (!storedIntent) {
       setWelcomeOpen(true);
@@ -29,11 +31,16 @@ function AppRouter() {
     navigate(option.path);
   };
 
+  const handleCloseWelcome = () => {
+    window.localStorage.setItem('marketpulse-intent', 'dismissed');
+    setWelcomeOpen(false);
+  };
+
   return (
     <>
       <div className="app-bg" />
       <Navbar mode={mode} setMode={setMode} />
-      <WelcomeModal open={welcomeOpen} onChoose={handleChoose} />
+      <WelcomeModal open={welcomeOpen} onChoose={handleChoose} onClose={handleCloseWelcome} />
       <Routes>
         <Route path="/" element={<Dashboard mode={mode} setMode={setMode} />} />
         <Route path="/asset/:name" element={<AssetDetail mode={mode} setMode={setMode} />} />
@@ -41,6 +48,7 @@ function AppRouter() {
         <Route path="/simulator" element={<ShockSimulator mode={mode} setMode={setMode} />} />
         <Route path="/trade" element={<TradeDemo mode={mode} setMode={setMode} />} />
         <Route path="/how-it-works" element={<HowItWorks />} />
+        <Route path="*" element={<NotFound />} />
       </Routes>
     </>
   );
