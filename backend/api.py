@@ -865,7 +865,7 @@ def get_radar():
     end    = request.args.get('end')
     mode   = request.args.get('mode', 'historical')
     assets_param = request.args.get('assets', '')
-    selected = assets_param.split(',') if assets_param else list(TICKERS.keys())
+    selected = assets_param.split(',') if assets_param else list(CORE_ASSETS)
 
     data = []
     for name in selected:

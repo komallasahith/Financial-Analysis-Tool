@@ -84,7 +84,7 @@ export default function TradeDemo({ mode, setMode }) {
     <div className="page-container">
       <TerminalWindow title="~/demo-trading">
         <div className="telemetry-header-row" style={{ marginBottom: 20 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '16px', minWidth: 0 }}>
             <span className="badge badge-green" style={{ fontWeight: 800 }}>Trade lab</span>
             <span style={{ color: 'var(--terminal-green)', fontSize: '0.85rem', fontWeight: 'bold' }}>Historical position check</span>
             <ModeToggle mode={mode} setMode={setMode} />

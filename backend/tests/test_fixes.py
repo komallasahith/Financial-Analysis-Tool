@@ -329,3 +329,14 @@ def test_master_history_fetches_ten_years_and_includes_today(monkeypatch):
     ten_years_ago = today.replace(year=today.year - 10)
     assert captured['start'] == ten_years_ago.isoformat()
     assert captured['end'] == (today + timedelta(days=1)).isoformat()
+
+
+# Phase 4 ------------------------------------------------------------------
+
+def test_radar_defaults_to_four_core_assets(monkeypatch, client):
+    monkeypatch.setattr(api, 'fetch_ticker_df', lambda *args, **kwargs: make_ohlc([100 + i * 0.2 for i in range(90)]))
+
+    res = client.get('/api/radar')
+    assert res.status_code == 200
+    assets = [a['asset'] for a in res.get_json()['assets']]
+    assert assets == ['NIFTY', 'Gold', 'Silver', 'BrentOil']

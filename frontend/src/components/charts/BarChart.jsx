@@ -6,14 +6,15 @@ import { Bar } from 'react-chartjs-2';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip, Legend);
 
-export default function BarChart({ months = [], returns = [], asset }) {
-  const colors = returns.map(v => v >= 0 ? 'rgba(0,212,170,0.75)' : 'rgba(255,77,77,0.75)');
-  const borders = returns.map(v => v >= 0 ? '#00d4aa' : '#ff4d4d');
+export default function BarChart({ months = [], returns = [], asset, unit = '%' }) {
+  const isPercent = unit === '%';
+  const colors = returns.map(v => (isPercent && v < 0) ? 'rgba(255,77,77,0.75)' : 'rgba(0,212,170,0.75)');
+  const borders = returns.map(v => (isPercent && v < 0) ? '#ff4d4d' : '#00d4aa');
 
   const data = {
     labels: months,
     datasets: [{
-      label: 'Monthly Return (%)',
+      label: isPercent ? 'Monthly Return (%)' : 'Shock count',
       data: returns,
       backgroundColor: colors,
       borderColor: borders,
@@ -38,9 +39,10 @@ export default function BarChart({ months = [], returns = [], asset }) {
         callbacks: {
           label: ctx => {
             const v = ctx.parsed.y;
+            if (!isPercent) return ` ${Math.round(v)}`;
             return ` ${v >= 0 ? '+' : ''}${v.toFixed(2)}%`;
           },
-          borderColor: ctx => ctx.parsed.y >= 0 ? '#00d4aa' : '#ff4d4d',
+          borderColor: ctx => (isPercent && ctx.parsed.y < 0) ? '#ff4d4d' : '#00d4aa',
         }
       },
     },
@@ -50,7 +52,7 @@ export default function BarChart({ months = [], returns = [], asset }) {
         grid: { display: false },
       },
       y: {
-        ticks: { color: '#525a6e', font: { size: 11 }, callback: v => `${v}%` },
+        ticks: { color: '#525a6e', font: { size: 11 }, callback: v => isPercent ? `${v}%` : v },
         grid: { color: 'rgba(255,255,255,0.04)' },
         border: { dash: [4, 4] },
       },

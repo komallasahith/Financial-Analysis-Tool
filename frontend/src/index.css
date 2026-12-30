@@ -631,16 +631,21 @@ h1, h2, h3, h4, .section-title {
 }
 
 .desktop-only { display: block; }
-.mobile-only { display: none; }
+.mobile-only { display: none !important; }
 
 .mobile-asset-list {
-  display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 12px 0;
 }
 
 .mobile-asset-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  font-size: inherit;
   background: var(--bg-card);
   border: 1px solid var(--border-ui);
   border-radius: var(--radius-md);
@@ -693,6 +698,7 @@ h1, h2, h3, h4, .section-title {
 @media (max-width: 768px) {
   .desktop-only { display: none !important; }
   .mobile-only { display: block !important; }
+  .mobile-only.mobile-asset-list { display: flex !important; }
 }
 
 /* Fix mode toggle on mobile */
@@ -735,10 +741,15 @@ h1, h2, h3, h4, .section-title {
 .hamburger {
   display: none;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 5px;
   cursor: pointer;
   z-index: 1000;
   padding: 8px;
+  background: transparent;
+  border: 0;
+  color: inherit;
 }
 .hamburger .bar {
   width: 25px;

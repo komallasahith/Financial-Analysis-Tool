@@ -48,7 +48,7 @@ export default function ShockSimulator({ mode, setMode }) {
       <TerminalWindow title="~/shock-propagation-simulator">
         <DataNotice data={result} />
         <div className="telemetry-header-row" style={{ marginBottom: 20 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '16px', minWidth: 0 }}>
             <span className="badge badge-gold" style={{ fontWeight: 800 }}>Scenario lab</span>
             <span style={{ color: 'var(--terminal-green)', fontSize: '0.85rem', fontWeight: 'bold' }}>Shock propagation</span>
             <ModeToggle mode={mode} setMode={setMode} />

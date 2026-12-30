@@ -223,7 +223,12 @@ export default function Dashboard({ mode, setMode }) {
                   const changeColor = asset.change_pct >= 0 ? 'var(--green)' : 'var(--red)';
                   
                   return (
-                    <div key={asset.name} className="mobile-asset-card" onClick={() => navigate(`/asset/${asset.name}`)}>
+                    <button
+                      key={asset.name}
+                      type="button"
+                      className="mobile-asset-card"
+                      onClick={() => navigate(`/asset/${asset.name}`)}
+                    >
                       <div className="mac-header">
                         <div className="mac-title">{asset.name} <span className="mac-ticker">{ticker}</span></div>
                         <div className="mac-price">{priceStr}</div>
@@ -232,7 +237,7 @@ export default function Dashboard({ mode, setMode }) {
                         <div className="mac-delta" style={{ color: changeColor, fontWeight: 'bold' }}>{changeSign}{asset.change_pct.toFixed(2)}%</div>
                         <div className="mac-vol">Vol: {formatVol(asset.volatility_pct)}</div>
                       </div>
-                    </div>
+                    </button>
                   )
             })}
           </div>

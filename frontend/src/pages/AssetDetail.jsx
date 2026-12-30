@@ -10,7 +10,6 @@ import BarChart from '../components/charts/BarChart';
 import AreaChart from '../components/charts/AreaChart';
 import CandlestickChart from '../components/charts/CandlestickChart';
 import ScatterChart from '../components/charts/ScatterChart';
-import RadarChart from '../components/charts/RadarChart';
 import DataNotice from '../components/DataNotice';
 
 const CHART_TYPES = [
@@ -19,7 +18,6 @@ const CHART_TYPES = [
   { id: 'area',        label: 'Area',        desc: 'Cumulative performance' },
   { id: 'candlestick', label: 'Candles',    desc: 'OHLC detail' },
   { id: 'scatter',     label: 'Scatter',     desc: 'Volatility vs Return' },
-  { id: 'radar',       label: 'Radar',      desc: 'Multi-metric comparison' },
 ];
 
 export default function AssetDetail({ mode, setMode }) {
@@ -53,7 +51,6 @@ export default function AssetDetail({ mode, setMode }) {
   const [barData,     setBarData]     = useState(null);
   const [ohlcData,    setOhlcData]    = useState(null);
   const [scatterData, setScatterData] = useState(null);
-  const [radarData,   setRadarData]   = useState(null);
   const [probData,    setProbData]    = useState(null);
   const [dataMeta,    setDataMeta]    = useState(null);
   const [loading,     setLoading]     = useState(true);
@@ -69,7 +66,6 @@ export default function AssetDetail({ mode, setMode }) {
     setBarData(null);
     setOhlcData(null);
     setScatterData(null);
-    setRadarData(null);
     setProbData(null);
     setDataMeta(null);
     api.assetDetail(name, period, mode, startDate, endDate, controller.signal)
@@ -78,7 +74,6 @@ export default function AssetDetail({ mode, setMode }) {
         setBarData(data.monthly_returns);
         setOhlcData(data.ohlc);
         setScatterData(data.scatter);
-        setRadarData(data.radar);
         setProbData(data.probability);
         setDataMeta({ data_as_of: data.data_as_of, from_snapshot: data.from_snapshot });
         setLoading(false);
@@ -89,7 +84,6 @@ export default function AssetDetail({ mode, setMode }) {
         setBarData(null);
         setOhlcData(null);
         setScatterData(null);
-        setRadarData(null);
         setProbData(null);
         setDataMeta(null);
         setError(e?.message || 'Failed to load asset analytics.');
@@ -114,13 +108,11 @@ export default function AssetDetail({ mode, setMode }) {
       case 'bar':
         return <BarChart asset={name} months={barData?.months || []} returns={barData?.returns || []} />;
       case 'area':
-        return <AreaChart asset={name} dates={priceData?.dates || []} prices={priceData?.prices || []} />;
+        return <AreaChart asset={name} dates={priceData?.dates || []} prices={priceData?.normalized || []} />;
       case 'candlestick':
         return <CandlestickChart asset={name} candles={ohlcData?.candles || []} />;
       case 'scatter':
         return <ScatterChart asset={name} points={scatterData?.points || []} />;
-      case 'radar':
-        return <RadarChart assets={radarData?.assets || []} />;
       default:
         return null;
     }

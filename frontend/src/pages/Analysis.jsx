@@ -218,6 +218,7 @@ export default function Analysis({ mode, setMode }) {
                   months={shockAssets}
                   returns={shockCounts}
                   asset="Shocks"
+                  unit="count"
                 />
               </div>
             </div>
@@ -228,7 +229,7 @@ export default function Analysis({ mode, setMode }) {
                 Multi-asset comparison
               </div>
               <div className="panel-card" style={{ padding: 20 }}>
-                <RadarChart assets={(radar?.assets || []).slice(0, 6)} />
+                <RadarChart assets={radar?.assets || []} />
               </div>
             </div>
 
