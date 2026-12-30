@@ -225,3 +225,107 @@ def test_summary_fetches_earlier_history_so_all_assets_appear(monkeypatch, clien
     assert res.status_code == 200
     assert len(res.get_json()['assets']) == 26
     assert starts and all(s <= '2024-01-10' for s in starts)
+
+
+# Phase 3 ------------------------------------------------------------------
+
+def make_master(symbols, periods=5, start='2024-01-01'):
+    idx = pd.bdate_range(start, periods=periods)
+    columns = pd.MultiIndex.from_product(
+        [['Open', 'High', 'Low', 'Close', 'Volume'], symbols],
+        names=['Price', 'Ticker'],
+    )
+    data = {}
+    for field in ['Open', 'High', 'Low', 'Close', 'Volume']:
+        for symbol in symbols:
+            data[(field, symbol)] = np.arange(100, 100 + periods, dtype=float)
+    return pd.DataFrame(data, index=idx, columns=columns)
+
+
+def test_live_mode_uses_short_cache(monkeypatch):
+    import data_loader
+    master = make_master(['GC=F'])
+    seen = []
+
+    def fake_load(key, max_age_seconds=86400):
+        seen.append((key, max_age_seconds))
+        return master
+
+    monkeypatch.setattr(data_loader, 'load_from_cache', fake_load)
+    tickers = {'Gold': 'GC=F'}
+
+    data_loader.get_price_data(mode='live', tickers=tickers)
+    data_loader.get_price_data(mode='historical', tickers=tickers)
+
+    assert seen[0][1] == data_loader.LIVE_TTL_SECONDS
+    assert 0 < seen[0][1] <= 600
+    assert seen[1][1] == data_loader.HISTORICAL_TTL_SECONDS
+
+
+def test_partial_or_empty_download_is_not_cached_and_stale_cache_is_used(monkeypatch):
+    import data_loader
+    good = make_master(['GC=F'])
+    tickers = {'Gold': 'GC=F'}
+    saves = []
+    partial = make_master(['OTHER'])
+
+    monkeypatch.setattr(data_loader, 'save_to_cache', lambda key, data: saves.append((key, data)))
+    monkeypatch.setattr(data_loader, 'load_from_cache', lambda key, max_age_seconds=86400: None if max_age_seconds is not None else good)
+    monkeypatch.setattr(data_loader, 'fetch_with_retry', lambda *args, **kwargs: partial)
+
+    result = data_loader.get_price_data(mode='historical', tickers=tickers)
+
+    assert saves == []
+    assert result is not None and not result.empty
+    assert data_loader.get_last_data_info()['source'] == 'cache'
+
+
+def test_empty_download_is_not_cached(monkeypatch):
+    import data_loader
+    tickers = {'Gold': 'GC=F'}
+    saves = []
+    monkeypatch.setattr(data_loader, 'save_to_cache', lambda key, data: saves.append((key, data)))
+    monkeypatch.setattr(data_loader, 'load_from_cache', lambda key, max_age_seconds=86400: None)
+    monkeypatch.setattr(data_loader, 'fetch_with_retry', lambda *args, **kwargs: pd.DataFrame())
+    monkeypatch.setattr(data_loader, '_load_snapshot_master', lambda tickers=None: None)
+
+    with pytest.raises(ValueError):
+        data_loader.get_price_data(mode='historical', tickers=tickers)
+    assert saves == []
+
+
+def test_snapshot_fallback_supplies_ohlc_and_data_as_of(monkeypatch, client):
+    import data_loader
+    monkeypatch.setattr(data_loader, 'DEFAULT_TICKERS', {'Gold': 'GC=F'})
+    monkeypatch.setattr(data_loader, 'load_from_cache', lambda *args, **kwargs: None)
+    monkeypatch.setattr(data_loader, 'fetch_with_retry', lambda *args, **kwargs: pd.DataFrame())
+
+    res = client.get('/api/asset-detail?asset=Gold')
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data['from_snapshot'] is True
+    assert data['data_as_of']
+    assert data['ohlc']['candles'], 'snapshot fallback must provide OHLC candles'
+
+
+def test_master_history_fetches_ten_years_and_includes_today(monkeypatch):
+    import data_loader
+    from datetime import date, timedelta
+
+    start, end = data_loader._master_bounds(date(2026, 12, 30))
+    assert start == '2016-12-30'
+    assert end == '2026-12-31'
+
+    captured = {}
+
+    def fake_retry(fn, *args, **kwargs):
+        captured.update(kwargs)
+        return make_master(['GC=F'])
+
+    monkeypatch.setattr(data_loader, 'fetch_with_retry', fake_retry)
+    data_loader._fetch_master({'Gold': 'GC=F'})
+
+    today = date.today()
+    ten_years_ago = today.replace(year=today.year - 10)
+    assert captured['start'] == ten_years_ago.isoformat()
+    assert captured['end'] == (today + timedelta(days=1)).isoformat()

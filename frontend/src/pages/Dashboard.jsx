@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { api, PERIODS, exportToCSV, toLocalDate } from '../utils/api';
 import ModeToggle from '../components/ModeToggle';
 import TerminalWindow from '../components/TerminalWindow';
+import DataNotice from '../components/DataNotice';
 
 const TICKER_MAP = {
   NIFTY:      '[^NSEI]',
@@ -61,14 +62,19 @@ export default function Dashboard({ mode, setMode }) {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
-    api.summary(period, mode, startDate, endDate)
+    setData(null);
+    api.summary(period, mode, startDate, endDate, controller.signal)
       .then(d => { setData(d); setLoading(false); })
-      .catch(e => { 
+      .catch(e => {
+        if (e.name === 'AbortError') return;
+        setData(null);
         setError(e.message || 'Failed to load market data.');
         setLoading(false);
       });
+    return () => controller.abort();
   }, [mode, period, startDate, endDate]);
 
   useEffect(() => {
@@ -119,7 +125,7 @@ export default function Dashboard({ mode, setMode }) {
                 <button
                   key={p}
                   className={`chart-tab ${period === p ? 'active' : ''}`}
-                  onClick={() => { setPeriod(p); setCustomRange(false); }}
+                  onClick={() => { setPeriod(p); setCustomRange(false); setStartDate(getPeriodStart(p)); setEndDate(today); }}
                   style={{ padding: '4px 8px', fontSize: '0.72rem' }}
                 >
                   {p}
@@ -132,6 +138,8 @@ export default function Dashboard({ mode, setMode }) {
             </button>
           </div>
         </div>
+
+        <DataNotice data={data} />
 
         {error && (
           <div className="error-box" style={{ margin: '16px' }}>

@@ -32,6 +32,7 @@ from data_loader import (
     save_to_cache,
     load_with_stale_fallback,
     _load_snapshot,
+    get_last_data_info,
 )
 from utils import safe_float
 from features import process_price_data
@@ -313,6 +314,14 @@ def monthly_returns_from_close(close: pd.Series) -> pd.Series:
     return monthly.pct_change().dropna() * 100
 
 
+def data_meta() -> dict:
+    info = get_last_data_info()
+    return {
+        'data_as_of': info.get('as_of'),
+        'from_snapshot': bool(info.get('from_snapshot')),
+    }
+
+
 def market_context(vol: float, trend_30d: float, prob: float) -> dict:
     """Describe historical market conditions without making a trade recommendation."""
     # Risk
@@ -560,7 +569,7 @@ def get_summary():
     if not results:
         raise ValueError("No price data available — Yahoo Finance returned nothing")
 
-    return jsonify({'assets': results, 'mode': mode, 'categories': CATEGORIES, 'category_icons': CATEGORY_ICONS})
+    return jsonify({'assets': results, 'mode': mode, 'categories': CATEGORIES, 'category_icons': CATEGORY_ICONS, **data_meta()})
 
 
 @app.route('/api/asset-detail', methods=['GET'])
@@ -686,7 +695,8 @@ def get_asset_detail():
         'monthly_returns': monthly_returns,
         'scatter': scatter,
         'radar': radar,
-        'probability': prob_val
+        'probability': prob_val,
+        **data_meta(),
     })
 
 
@@ -730,6 +740,7 @@ def get_price_history():
         'start_price':       round(safe_float(close.iloc[0]), 4),
         'total_return_pct':  round((safe_float(close.iloc[-1]) - safe_float(close.iloc[0])) / safe_float(close.iloc[0]) * 100, 2),
         'last_updated': datetime.now().strftime('%Y-%m-%d %H:%M IST'),
+        **data_meta(),
     })
 
 
@@ -773,7 +784,7 @@ def get_ohlc():
         for date, row in df.iterrows()
     ]
 
-    return jsonify({'asset': asset, 'ticker': ticker, 'mode': mode, 'candles': candles})
+    return jsonify({'asset': asset, 'ticker': ticker, 'mode': mode, 'candles': candles, **data_meta()})
 
 
 @app.route('/api/monthly-returns', methods=['GET'])
@@ -806,6 +817,7 @@ def get_monthly_returns():
         'mode': mode,
         'months':  [str(d)[:7]           for d in monthly_ret.index],
         'returns': [round(safe_float(r), 2)   for r in monthly_ret.values],
+        **data_meta(),
     })
 
 
@@ -840,6 +852,7 @@ def get_scatter():
         'asset': asset,
         'mode': mode,
         'points': [{'x': round(safe_float(r['v']), 4), 'y': round(safe_float(r['r']), 4)} for _, r in combo.iterrows()],
+        **data_meta(),
     })
 
 
@@ -887,7 +900,7 @@ def get_radar():
     if not data:
         raise ValueError("No price data available — Yahoo Finance returned nothing")
 
-    return jsonify({'mode': mode, 'assets': data})
+    return jsonify({'mode': mode, 'assets': data, **data_meta()})
 
 
 @app.route('/api/probability', methods=['GET'])
@@ -951,6 +964,7 @@ def get_probability():
             'dates':  [str(d)[:10]          for d in roll_prob.index],
             'values': [round(safe_float(v), 1)   for v in roll_prob.values],
         },
+        **data_meta(),
     })
 
 
@@ -996,6 +1010,7 @@ def get_shocks():
         'detection_mode': detection_mode,
         'total_shocks': len(shocks),
         'shocks': shocks.to_dict(orient='records') if not shocks.empty else [],
+        **data_meta(),
     }
     if mode == 'historical':
         _save_cache(cache_key, result)
@@ -1049,6 +1064,7 @@ def get_propagation():
         'summary': summary.to_dict(orient='records'),
         'heatmap_matrix': matrix,
         'assets': assets,
+        **data_meta(),
     }
     if mode == 'historical':
         _save_cache(cache_key, result)
@@ -1141,6 +1157,7 @@ def simulate():
         'direction': direction,
         'message': message,
         'impacts': impacts,
+        **data_meta(),
     })
 
 

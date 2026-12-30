@@ -3,6 +3,7 @@ import { api, toLocalDate } from '../utils/api';
 import ModeToggle from '../components/ModeToggle';
 import TerminalWindow from '../components/TerminalWindow';
 import BarChart from '../components/charts/BarChart';
+import DataNotice from '../components/DataNotice';
 
 const CORE_ASSETS = ['NIFTY', 'Gold', 'Silver', 'BrentOil'];
 
@@ -45,6 +46,7 @@ export default function ShockSimulator({ mode, setMode }) {
   return (
     <div className="page-container">
       <TerminalWindow title="~/shock-propagation-simulator">
+        <DataNotice data={result} />
         <div className="telemetry-header-row" style={{ marginBottom: 20 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
             <span className="badge badge-gold" style={{ fontWeight: 800 }}>Scenario lab</span>

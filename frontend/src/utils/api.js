@@ -26,16 +26,17 @@ const handleResponse = async (res) => {
   return res.json();
 };
 
-const get = async (path) => {
-  const res = await fetch(`${BASE}${path}`);
+const get = async (path, options = {}) => {
+  const res = await fetch(`${BASE}${path}`, { signal: options.signal });
   return handleResponse(res);
 };
 
-const post = async (path, body) => {
+const post = async (path, body, options = {}) => {
   const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal: options.signal,
   });
   return handleResponse(res);
 };
@@ -46,24 +47,24 @@ const buildQuery = (params) =>
     .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
     .join('&');
 
-const getWithParams = (path, params) => get(`${path}?${buildQuery(params)}`);
+const getWithParams = (path, params, options) => get(`${path}?${buildQuery(params)}`, options);
 
 export const api = {
-  assetDetail:    (asset, period = '1y', mode = 'historical', start, end) => getWithParams('/asset-detail', { asset, period, mode, start, end }),
-  categories:     () => get('/categories'),
-  summary:        (period = '1y', mode = 'historical', start, end) => getWithParams('/summary', { period, mode, start, end }),
-  priceHistory:   (asset, period = '1y', mode = 'historical', start, end) => getWithParams('/price-history', { asset, period, mode, start, end }),
-  ohlc:           (asset, period = '1y', mode = 'historical', start, end) => getWithParams('/ohlc', { asset, period, mode, start, end }),
-  monthlyReturns: (asset, period = '2y', mode = 'historical', start, end) => getWithParams('/monthly-returns', { asset, period, mode, start, end }),
-  scatter:        (asset, period = '1y', mode = 'historical', start, end) => getWithParams('/scatter', { asset, period, mode, start, end }),
-  radar:          (assets, period = '1y', mode = 'historical', start, end) => getWithParams('/radar', { assets, period, mode, start, end }),
-  probability:    (asset, period = '1y', mode = 'historical', window = 60, start, end) => getWithParams('/probability', { asset, period, mode, window, start, end }),
-  shocks:         (period = '1y', threshold = 0.06, mode = 'historical', start, end, detection_mode = 'fixed_pct') => getWithParams('/shocks', { period, threshold, mode, start, end, detection_mode }),
-  propagation:    (period = '1y', threshold = 0.06, mode = 'historical', start, end, detection_mode = 'fixed_pct') => getWithParams('/propagation', { period, threshold, mode, start, end, detection_mode }),
-  simulate:       (asset, shock_pct, mode = 'historical', start, end, threshold = 0.06, detection_mode = 'z_score') => post('/simulate', { asset, shock_pct, mode, start, end, threshold, detection_mode }),
-  verify:         (asset) => getWithParams('/verify', { asset }),
-  algorithms:     () => get('/algorithms'),
-  dataQuality:    (period = '1y', mode = 'historical', start, end) => getWithParams('/data-quality', { period, mode, start, end }),
+  assetDetail:    (asset, period = '1y', mode = 'historical', start, end, signal) => getWithParams('/asset-detail', { asset, period, mode, start, end }, { signal }),
+  categories:     (signal) => get('/categories', { signal }),
+  summary:        (period = '1y', mode = 'historical', start, end, signal) => getWithParams('/summary', { period, mode, start, end }, { signal }),
+  priceHistory:   (asset, period = '1y', mode = 'historical', start, end, signal) => getWithParams('/price-history', { asset, period, mode, start, end }, { signal }),
+  ohlc:           (asset, period = '1y', mode = 'historical', start, end, signal) => getWithParams('/ohlc', { asset, period, mode, start, end }, { signal }),
+  monthlyReturns: (asset, period = '2y', mode = 'historical', start, end, signal) => getWithParams('/monthly-returns', { asset, period, mode, start, end }, { signal }),
+  scatter:        (asset, period = '1y', mode = 'historical', start, end, signal) => getWithParams('/scatter', { asset, period, mode, start, end }, { signal }),
+  radar:          (assets, period = '1y', mode = 'historical', start, end, signal) => getWithParams('/radar', { assets, period, mode, start, end }, { signal }),
+  probability:    (asset, period = '1y', mode = 'historical', window = 60, start, end, signal) => getWithParams('/probability', { asset, period, mode, window, start, end }, { signal }),
+  shocks:         (period = '1y', threshold = 0.06, mode = 'historical', start, end, detection_mode = 'fixed_pct', signal) => getWithParams('/shocks', { period, threshold, mode, start, end, detection_mode }, { signal }),
+  propagation:    (period = '1y', threshold = 0.06, mode = 'historical', start, end, detection_mode = 'fixed_pct', signal) => getWithParams('/propagation', { period, threshold, mode, start, end, detection_mode }, { signal }),
+  simulate:       (asset, shock_pct, mode = 'historical', start, end, threshold = 0.06, detection_mode = 'z_score', signal) => post('/simulate', { asset, shock_pct, mode, start, end, threshold, detection_mode }, { signal }),
+  verify:         (asset, signal) => getWithParams('/verify', { asset }, { signal }),
+  algorithms:     (signal) => get('/algorithms', { signal }),
+  dataQuality:    (period = '1y', mode = 'historical', start, end, signal) => getWithParams('/data-quality', { period, mode, start, end }, { signal }),
   healthDeep:     () => get('/health/deep'),
 };
 

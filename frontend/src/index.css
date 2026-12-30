@@ -347,6 +347,17 @@ a { text-decoration: none; color: inherit; }
   font-size: 0.9rem;
 }
 
+.data-notice {
+  margin: 12px 0 16px;
+  padding: 10px 14px;
+  border: 1px solid #d9b46a;
+  border-left: 3px solid var(--gold);
+  background: var(--gold-dim);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
 /* ───────────────────────────────────────────────────────────
    ASSET GRID
 ─────────────────────────────────────────────────────────── */

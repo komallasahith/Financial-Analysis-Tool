@@ -1,9 +1,12 @@
-import os
+import ast
 import json
 import logging
-from datetime import datetime
+import os
+from datetime import date, datetime, timedelta
+
 import pandas as pd
 import yfinance as yf
+
 from yf_session import get_session
 from retry import fetch_with_retry
 
@@ -43,8 +46,33 @@ DEFAULT_TICKERS = {
     'HDFCBank':    'HDFCBANK.NS',
 }
 
+HISTORICAL_TTL_SECONDS = int(os.getenv('CACHE_TTL_SECONDS', '86400'))
+LIVE_TTL_SECONDS = int(os.getenv('LIVE_CACHE_TTL_SECONDS', '300'))
+MASTER_CACHE_KEY = "prices_master_10y"
 
-def load_from_cache(key: str, max_age_seconds: int = 86400):
+_DATA_INFO = {'source': None, 'as_of': None, 'from_snapshot': False}
+
+
+def get_last_data_info():
+    """Return metadata for the most recent price-data load in this process."""
+    return dict(_DATA_INFO)
+
+
+def _set_data_info(df, source):
+    as_of = None
+    try:
+        if df is not None and len(df.index) > 0:
+            as_of = str(df.index.max())[:10]
+    except Exception:
+        as_of = None
+    _DATA_INFO.update({
+        'source': source,
+        'as_of': as_of,
+        'from_snapshot': source == 'snapshot',
+    })
+
+
+def load_from_cache(key: str, max_age_seconds: int = HISTORICAL_TTL_SECONDS):
     candidates = [
         os.path.join(CACHE_DIR, f"{key}.parquet"),
         os.path.join(CACHE_DIR, f"{key}.json")
@@ -77,51 +105,186 @@ def save_to_cache(key: str, data):
         logger.warning(f"Error saving to cache for {key}: {e}")
 
 
-def load_with_stale_fallback(key: str, fetch_fn, ttl_seconds: int = 86400):
+def load_with_stale_fallback(key: str, fetch_fn, ttl_seconds: int = HISTORICAL_TTL_SECONDS, validator=None):
+    def _usable(value):
+        if value is None:
+            return False
+        if hasattr(value, "empty") and value.empty:
+            return False
+        if validator is not None and not validator(value):
+            return False
+        return True
+
     # Try fresh cache first
     cached = load_from_cache(key, max_age_seconds=ttl_seconds)
-    if cached is not None and not (hasattr(cached, "empty") and cached.empty):
+    if _usable(cached):
         return cached
 
     # Try fetch
     try:
         fresh = fetch_fn()
-        if fresh is not None and not (hasattr(fresh, "empty") and fresh.empty):
+        if _usable(fresh):
             save_to_cache(key, fresh)
             return fresh
-        raise ValueError("Fetch returned empty data")
+        raise ValueError("Fetch returned empty or partial data")
     except Exception as e:
         logger.warning(f"Fetch failed for {key}: {e}")
         # Fall back to stale cache if it exists, ignoring TTL
         stale = load_from_cache(key, max_age_seconds=None)
-        if stale is not None and not (hasattr(stale, "empty") and stale.empty):
+        if _usable(stale):
             logger.info(f"Serving stale cache for {key}")
             return stale
         raise
 
 
-def _load_snapshot(name_or_symbol: str = "core_closes"):
-    safe_name = name_or_symbol.lower().replace('^', '').replace('=', '_').replace('-', '_')
-    candidates = [
-        os.path.join(SNAPSHOTS_DIR, f"{safe_name}.parquet"),
-        os.path.join(SNAPSHOTS_DIR, f"{name_or_symbol}.parquet"),
-        os.path.join(SNAPSHOTS_DIR, "core_closes_snapshot.parquet")
-    ]
-    for path in candidates:
-        if os.path.exists(path):
+# ── Snapshot fallback helpers ────────────────────────────────────────────────
+
+def _normalize_snapshot_columns(df):
+    if df is None:
+        return None
+    if isinstance(df.columns, pd.MultiIndex):
+        df = df.copy()
+        df.columns = [str(col[0]) for col in df.columns]
+        return df
+    new_columns = []
+    for col in df.columns:
+        if isinstance(col, tuple):
+            new_columns.append(str(col[0]))
+        elif isinstance(col, str) and col.startswith("('"):
             try:
-                df = pd.read_parquet(path)
-                if not df.empty:
-                    return df
-            except Exception as e:
-                logger.warning(f"Error loading snapshot from {path}: {e}")
+                parsed = ast.literal_eval(col)
+                new_columns.append(str(parsed[0]) if isinstance(parsed, tuple) else col)
+            except Exception:
+                new_columns.append(col)
+        else:
+            new_columns.append(col)
+    df = df.copy()
+    df.columns = new_columns
+    return df
+
+
+def _read_snapshot_file(path):
+    try:
+        df = pd.read_parquet(path)
+    except Exception as e:
+        logger.warning(f"Error loading snapshot from {path}: {e}")
+        return None
+    if df is None or df.empty:
+        return None
+    df = _normalize_snapshot_columns(df)
+    if not isinstance(df.index, pd.DatetimeIndex):
+        if 'Date' in df.columns:
+            df = df.set_index('Date')
+        df.index = pd.to_datetime(df.index)
+    if getattr(df.index, 'tz', None) is not None:
+        df.index = df.index.tz_localize(None)
+    df = df[~df.index.duplicated(keep='last')].sort_index()
+    return df
+
+
+def _snapshot_candidates(name_or_symbol: str):
+    keys = [name_or_symbol]
+    if isinstance(name_or_symbol, str):
+        keys.append(name_or_symbol.lower())
+    candidates = []
+    for key in keys:
+        safe = key.lower().replace('^', '').replace('=', '_').replace('-', '_')
+        candidates.extend([
+            os.path.join(SNAPSHOTS_DIR, f"{key}.parquet"),
+            os.path.join(SNAPSHOTS_DIR, f"{key.lower()}.parquet"),
+            os.path.join(SNAPSHOTS_DIR, f"{safe}.parquet"),
+        ])
+    seen = set()
+    unique = []
+    for path in candidates:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
+def _load_core_snapshot():
+    path = os.path.join(SNAPSHOTS_DIR, "core_closes_snapshot.parquet")
+    if not os.path.exists(path):
+        return None
+    return _read_snapshot_file(path)
+
+
+def _load_snapshot_ohlc(name: str, symbol: str = None):
+    keys = [name]
+    if symbol:
+        keys.extend([symbol, symbol.lower()])
+    for key in keys:
+        for path in _snapshot_candidates(key):
+            if os.path.exists(path):
+                df = _read_snapshot_file(path)
+                if df is not None and not df.empty:
+                    keep = [c for c in ['Open', 'High', 'Low', 'Close', 'Volume'] if c in df.columns]
+                    if 'Close' in keep:
+                        return df[keep]
     return None
+
+
+def _load_snapshot_master(tickers=None):
+    """Build an OHLC master frame from per-asset snapshot files."""
+    if tickers is None:
+        tickers = DEFAULT_TICKERS
+
+    pieces = {}
+    core = None
+    fields = ['Open', 'High', 'Low', 'Close', 'Volume']
+
+    for name, symbol in tickers.items():
+        ohlc = _load_snapshot_ohlc(name, symbol)
+        if ohlc is not None:
+            for field in fields:
+                if field in ohlc.columns:
+                    pieces[(field, symbol)] = ohlc[field]
+            continue
+        # Last resort for a missing per-asset file: wide close snapshot.
+        if core is None:
+            core = _load_core_snapshot()
+        if core is not None and name in core.columns:
+            pieces[('Close', symbol)] = core[name]
+
+    if not pieces:
+        return None
+
+    df = pd.DataFrame(pieces)
+    if not isinstance(df.columns, pd.MultiIndex):
+        df.columns = pd.MultiIndex.from_tuples(list(df.columns))
+    df = df.sort_index()
+    _report_timezone_naive(df)
+    return df
+
+
+def _report_timezone_naive(df):
+    if isinstance(df.index, pd.DatetimeIndex) and getattr(df.index, 'tz', None) is not None:
+        df.index = df.index.tz_localize(None)
+    return df
+
+
+def _load_snapshot(name_or_symbol: str = "core_closes"):
+    """Load a snapshot file by asset name or ticker symbol."""
+    if name_or_symbol in ("core_closes", "core_closes_snapshot"):
+        return _load_core_snapshot()
+    symbol = DEFAULT_TICKERS.get(name_or_symbol, name_or_symbol)
+    return _load_snapshot_ohlc(name_or_symbol, symbol)
 
 
 def _normalize_dataframe(df, tickers):
     if isinstance(df.columns, pd.MultiIndex):
-        df = df['Close'].copy()
-        df.columns = [ticker for ticker in df.columns.get_level_values(0)]
+        price_level = None
+        for level in (0, 1):
+            if 'Close' in set(df.columns.get_level_values(level)):
+                price_level = level
+                break
+        if price_level == 0:
+            df = df['Close'].copy()
+        elif price_level == 1:
+            df = df.xs('Close', level=1, axis=1).copy()
+        else:
+            return pd.DataFrame()
     if isinstance(df.columns, pd.Index):
         df.columns = list(df.columns)
     symbol_to_name = {symbol: name for name, symbol in tickers.items()}
@@ -130,43 +293,114 @@ def _normalize_dataframe(df, tickers):
     return df
 
 
-MASTER_CACHE_KEY = "prices_master_5y"
+# ── Master data fetch / cache ────────────────────────────────────────────────
+
+def _master_bounds(today=None):
+    today_date = today or date.today()
+    try:
+        start_date = today_date.replace(year=today_date.year - 10)
+    except ValueError:
+        start_date = today_date.replace(year=today_date.year - 10, day=28)
+    # Yahoo's end date is exclusive; add one day so today is included.
+    end_exclusive = today_date + timedelta(days=1)
+    return start_date.isoformat(), end_exclusive.isoformat()
+
+
+def _ensure_price_first(df):
+    if df is None or not isinstance(df.columns, pd.MultiIndex):
+        return df
+    level0 = set(df.columns.get_level_values(0))
+    level1 = set(df.columns.get_level_values(1))
+    if 'Close' not in level0 and 'Close' in level1:
+        df = df.copy()
+        df.columns = df.columns.swaplevel(0, 1)
+    return df
+
+
+def _is_valid_master(df, tickers):
+    if df is None or df.empty:
+        return False
+    if not isinstance(df.columns, pd.MultiIndex):
+        return False
+    try:
+        level0 = set(df.columns.get_level_values(0))
+        level1 = set(df.columns.get_level_values(1))
+    except Exception:
+        return False
+    if 'Close' not in level0:
+        return False
+    close_cols = set(df['Close'].columns)
+    for symbol in tickers.values():
+        if symbol not in level1 or symbol not in close_cols:
+            return False
+        if df['Close'][symbol].dropna().empty:
+            return False
+    return True
+
+
+def _fetch_master(tickers):
+    symbols = list(tickers.values())
+    start, end = _master_bounds()
+    logger.info(f"Master cache miss — downloading {len(symbols)} tickers ({start} to {end})")
+    try:
+        session = get_session()
+        df = fetch_with_retry(
+            yf.download,
+            symbols,
+            start=start,
+            end=end,
+            progress=False,
+            auto_adjust=True,
+            session=session,
+        )
+    except Exception as e:
+        logger.warning(f"Yahoo master download failed: {e}")
+        return None
+    df = _ensure_price_first(df)
+    if not _is_valid_master(df, tickers):
+        logger.warning("Yahoo master download was empty or partial; not caching it")
+        return None
+    return df
+
 
 def get_price_data(start_date=None, end_date=None, mode="historical", tickers=None):
     """
     Fetch a wide dataset once and cache it, then slice per request.
+    Live mode uses a short cache; partial/empty downloads are never cached.
     """
-    from datetime import date
-    
-    # Master range: always fetch the widest window we'll ever need
-    master_start = "2021-01-01"  # ~5 years back
-    master_end = date.today().isoformat()
-    
     if tickers is None:
         tickers = DEFAULT_TICKERS
-    
-    master = load_from_cache(MASTER_CACHE_KEY, max_age_seconds=86400)
-    if master is None:
-        logger.info(f"Master cache miss — downloading {len(tickers)} tickers")
-        master = yf.download(
-            list(tickers.values()),
-            start=master_start,
-            end=master_end,
-            progress=False,
-            auto_adjust=True,
-            session=get_session(),
-        )
-        save_to_cache(MASTER_CACHE_KEY, master)
+
+    ttl = LIVE_TTL_SECONDS if mode == 'live' else HISTORICAL_TTL_SECONDS
+    master = load_from_cache(MASTER_CACHE_KEY, max_age_seconds=ttl)
+    if _is_valid_master(master, tickers):
+        _set_data_info(master, 'cache')
     else:
-        logger.info(f"Master cache hit — serving from {MASTER_CACHE_KEY}")
-    
-    # Slice to the requested range
-    if start_date and end_date:
-        return master.loc[start_date:end_date]
-    elif start_date:
-        return master.loc[start_date:]
-    elif end_date:
-        return master.loc[:end_date]
+        master = _fetch_master(tickers)
+        if master is not None:
+            save_to_cache(MASTER_CACHE_KEY, master)
+            _set_data_info(master, 'yahoo')
+        else:
+            stale = load_from_cache(MASTER_CACHE_KEY, max_age_seconds=None)
+            if _is_valid_master(stale, tickers):
+                logger.info("Serving last good master cache after failed download")
+                master = stale
+                _set_data_info(master, 'cache')
+            else:
+                snapshot = _load_snapshot_master(tickers)
+                if snapshot is None or snapshot.empty:
+                    raise ValueError("No price data available — Yahoo Finance returned nothing")
+                logger.info("Serving offline snapshot fallback")
+                master = snapshot
+                _set_data_info(master, 'snapshot')
+
+    master = _report_timezone_naive(master)
+
+    # Slice to the requested range (inclusive end date).
+    if start_date:
+        master = master.loc[pd.Timestamp(start_date):]
+    if end_date:
+        master = master.loc[:pd.Timestamp(end_date)]
     return master
 
 
@@ -175,54 +409,47 @@ def download_historical_data(start_date=None, end_date=None, period="1y", ticker
         tickers = DEFAULT_TICKERS
 
     if end_date is None:
-        end_date = datetime.now().strftime('%Y-%m-%d')
+        end_date = (date.today() + timedelta(days=1)).isoformat()
+    if start_date is None:
+        start_date, _ = _master_bounds()
 
     symbols = list(tickers.values())
     print(f"Downloading {len(symbols)} tickers from Yahoo Finance...")
 
     try:
         session = get_session()
-        if start_date:
-            df = fetch_with_retry(
-                yf.download,
-                symbols,
-                start=start_date,
-                end=end_date,
-                progress=False,
-                auto_adjust=True,
-                session=session,
-            )
-        else:
-            df = fetch_with_retry(
-                yf.download,
-                symbols,
-                period=period,
-                progress=False,
-                auto_adjust=True,
-                session=session,
-            )
+        df = fetch_with_retry(
+            yf.download,
+            symbols,
+            start=start_date,
+            end=end_date,
+            progress=False,
+            auto_adjust=True,
+            session=session,
+        )
+        df = _ensure_price_first(df)
 
         if df is None or df.empty:
             print('Download returned empty data set')
-            snapshot_df = _load_snapshot("core_closes_snapshot")
+            snapshot_df = _load_snapshot_master(tickers)
             if snapshot_df is not None and not snapshot_df.empty:
                 print("Returning fallback snapshot data")
-                return snapshot_df
+                return _normalize_dataframe(snapshot_df, tickers)
             return pd.DataFrame()
 
         df = _normalize_dataframe(df, tickers)
-        # Equities and crypto trade on different calendars. Preserve dates when
-        # at least one asset has data, while limiting stale forward fills.
-        df = df.ffill(limit=3).dropna(how='all')
+        # Keep each asset on its own trading calendar; only drop rows where
+        # every asset is missing.
+        df = df.dropna(how='all')
 
         print(f"Data downloaded successfully: {df.shape[0]} rows x {df.shape[1]} assets")
         return df
     except Exception as exc:
         print(f"Error downloading historical data: {exc}")
-        snapshot_df = _load_snapshot("core_closes_snapshot")
+        snapshot_df = _load_snapshot_master(tickers)
         if snapshot_df is not None and not snapshot_df.empty:
             print("Returning fallback snapshot data after error")
-            return snapshot_df
+            return _normalize_dataframe(snapshot_df, tickers)
         return pd.DataFrame()
 
 
