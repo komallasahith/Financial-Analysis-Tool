@@ -10,7 +10,9 @@ The application uses Yahoo Finance through `yfinance` as its primary price-data 
 
 NSE and Nasdaq public quote pages were checked as reference sources during documentation. They are not silently combined with Yahoo data and the application does not claim a quote is cross-source verified. Exchange pages can differ because of timestamp, adjustment, currency, and trading-session conventions.
 
-Prices are adjusted by Yahoo Finance before feature calculations. Equity and crypto calendars are asynchronous, so prices are forward-filled for at most three rows and rows are removed only when every asset is missing. The data-quality endpoint exposes effective dates, row count, and missing percentages.
+The loader fetches up to 10 years of history and includes today. Live mode uses a 5-minute cache (`LIVE_CACHE_TTL_SECONDS`, default 300). Historical mode uses a 24-hour cache (`CACHE_TTL_SECONDS`, default 86400). Empty or partial downloads are rejected and never cached; the last good cache is used as a fallback. If Yahoo Finance is unreachable and no cache is valid, the loader falls back to the OHLC snapshots in `backend/data/snapshots/`, and the API reports `data_as_of` and `from_snapshot` so the UI can show a "data as of" notice.
+
+Prices are adjusted by Yahoo Finance before feature calculations. Equity and crypto calendars are asynchronous, so prices are forward-filled for at most three rows and rows are removed only when every asset is missing. Returns, volatility, and normalized series are never forward-filled. The data-quality endpoint exposes effective dates, row count, and missing percentages.
 
 ## Feature calculations
 
@@ -21,6 +23,8 @@ For close price $P_t$:
 - Normalized price: $N_t = 100P_t/P_0$.
 - Positive-day probability: positive returns divided by observed returns in the selected trailing window.
 - Trend: sum of the latest 30 daily returns.
+- Monthly return: month-end close divided by the previous month-end close minus 1. The asset page and `/api/monthly-returns` share one function.
+- Insufficient history: an asset with fewer than 30 daily returns reports `null` for annualized volatility, trend, and investment insight instead of an estimated value. The UI shows "Not enough data".
 
 ## Shock detection
 

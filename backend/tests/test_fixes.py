@@ -340,3 +340,34 @@ def test_radar_defaults_to_four_core_assets(monkeypatch, client):
     assert res.status_code == 200
     assets = [a['asset'] for a in res.get_json()['assets']]
     assert assets == ['NIFTY', 'Gold', 'Silver', 'BrentOil']
+
+
+# Phase 5 ------------------------------------------------------------------
+
+@pytest.mark.parametrize('query', [
+    'threshold=abc',
+    'threshold=',
+    'threshold=nan',
+    'threshold=inf',
+    'threshold=-inf',
+])
+def test_shocks_and_propagation_reject_invalid_threshold(client, query):
+    res_shocks = client.get(f'/api/shocks?{query}')
+    assert res_shocks.status_code == 400
+    res_prop = client.get(f'/api/propagation?{query}')
+    assert res_prop.status_code == 400
+
+
+@pytest.mark.parametrize('body', [
+    {'asset': 'Gold', 'shock_pct': 'abc'},
+    {'asset': 'Gold', 'shock_pct': 'nan'},
+    {'asset': 'Gold', 'shock_pct': 'inf'},
+    {'asset': 'Gold', 'shock_pct': '-inf'},
+    {'asset': 'Gold', 'shock_pct': 5, 'threshold': 'abc'},
+    {'asset': 'Gold', 'shock_pct': 5, 'threshold': 'nan'},
+    {'asset': 'Gold', 'shock_pct': 5, 'threshold': 'inf'},
+])
+def test_simulate_rejects_invalid_numbers(client, body):
+    res = client.post('/api/simulate', json=body)
+    assert res.status_code == 400
+    assert 'error' in res.get_json()

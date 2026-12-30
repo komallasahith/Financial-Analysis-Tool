@@ -6,7 +6,7 @@ const STEPS = [
   {
     number: '01',
     title: 'Collect prices',
-    text: 'MarketPulse retrieves adjusted historical prices from Yahoo Finance and keeps each asset on its own trading calendar. Missing observations are handled without dropping every date shared by the full universe.',
+    text: 'MarketPulse retrieves up to 10 years of adjusted historical prices from Yahoo Finance, including today, and keeps each asset on its own trading calendar. Empty or partial downloads are not cached. If Yahoo is unavailable, the app falls back to stored snapshots and shows a data-as-of notice.'
   },
   {
     number: '02',
@@ -26,7 +26,7 @@ const STEPS = [
   {
     number: '05',
     title: 'Explore scenarios',
-    text: 'The scenario lab uses the same z-score shock detection as the cross-asset view. It selects the matching positive or negative map and scales by the median shock size for that source asset and direction.',
+    text: 'The scenario lab uses the same z-score shock detection as the cross-asset view. It selects the matching positive or negative map and scales by the median shock size for that source asset and direction. If the source asset has no shocks in that direction, the app shows a clear message.'
   },
 ];
 
@@ -101,7 +101,9 @@ export default function HowItWorks() {
             <div><strong>Normalized price</strong><code>close / first close x 100</code><p>Every series starts at 100 so relative performance can be compared visually.</p></div>
             <div><strong>Z-score shock</strong><code>daily return / rolling standard deviation</code><p>The default rolling window is 60 observations with a minimum of 20; the default alert level is 3 standard deviations.</p></div>
             <div><strong>Propagation impact</strong><code>mean(target returns on its next 3 trading days)</code><p>The shock day itself is excluded, and a partial future window is not included. Positive and negative shocks are summarized separately.</p></div>
-            <div><strong>Scenario scaling</strong><code>paper impact for matching direction x |requested shock| / median |same-direction shocks in source asset|</code><p>The simulator uses z-score detection by default. A negative input uses the negative-shock map and scales by negative shocks of the same source asset, so the sign is not flipped twice.</p></div>
+            <div><strong>Monthly return</strong><code>month-end close / previous month-end close - 1</code><p>The asset page and the monthly-returns API use the same month-end to month-end function, so no month is skipped or understated.</p></div>
+            <div><strong>Insufficient history</strong><code>null when fewer than 30 daily returns</code><p>Annualized volatility, 30-day trend, and investment insight show "Not enough data" instead of an estimated value.</p></div>
+            <div><strong>Scenario scaling</strong><code>observed impact for matching direction x |requested shock| / median |same-direction shocks in source asset|</code><p>The simulator uses z-score detection by default. A negative input uses the negative-shock map and scales by negative shocks of the same source asset, so the sign is not flipped twice.</p></div>
           </div>
         </section>
 

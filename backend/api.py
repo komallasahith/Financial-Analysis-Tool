@@ -7,6 +7,7 @@ from functools import wraps
 import hashlib
 import json
 import logging
+import math
 import os
 import sys
 import traceback
@@ -52,11 +53,29 @@ limiter = Limiter(
 
 
 
+class ApiInputError(Exception):
+    pass
+
+
+def parse_finite_number(value, name, default=None):
+    if value is None:
+        value = default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ApiInputError(f'{name} must be a number')
+    if not math.isfinite(number):
+        raise ApiInputError(f'{name} must be a finite number')
+    return number
+
+
 def safe_endpoint(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
+        except ApiInputError as e:
+            return jsonify({'error': str(e)}), 400
         except ValueError as e:
             return jsonify({
                 "error": "no_data",
@@ -469,11 +488,11 @@ def get_algorithms():
         'algorithms': [
             {
                 'name': 'Shock detector',
-                'description': 'Identifies strong daily moves using the selected threshold and flags them as market shocks.',
+                'description': 'Identifies strong daily moves using a fixed percentage threshold or a z-score. Scenarios use z-score detection by default.',
             },
             {
                 'name': 'Propagation model',
-                'description': 'Examines the following trading days to measure how shocks ripple into related assets.',
+                'description': 'Examines each target asset\'s next three trading days after a shock. Positive and negative shocks are kept in separate maps.',
             },
             {
                 'name': 'Portfolio signal',
@@ -484,8 +503,8 @@ def get_algorithms():
                 'description': 'No predictive ML model is currently served. Historical calculations remain explicitly educational until walk-forward validation is available.',
             },
         ],
-        'data_source': 'Yahoo Finance',
-        'notes': 'All pricing uses actual trading session data and adjusts for weekends and market holidays. NSE and Nasdaq are reference sources only; quotes are not automatically cross-verified.',
+        'data_source': 'Yahoo Finance (offline snapshots are the last fallback)',
+        'notes': 'Historical mode caches data for up to 24 hours; live mode uses a five-minute cache. Empty or partial downloads are not cached. Returns use each asset\'s own trading days. NSE and Nasdaq are reference sources only; quotes are not automatically cross-verified.',
     })
 
 
@@ -975,10 +994,7 @@ def get_shocks():
     period    = request.args.get('period', '1y')
     start     = request.args.get('start')
     end       = request.args.get('end')
-    try:
-        threshold = safe_float(request.args.get('threshold', 0.06))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'threshold must be a number'}), 400
+    threshold = parse_finite_number(request.args.get('threshold'), 'threshold', 0.06)
 
     if threshold <= 0 or threshold > 1:
         return jsonify({'error': 'threshold must be between 0 and 1'}), 400
@@ -1025,10 +1041,7 @@ def get_propagation():
     period    = request.args.get('period', '1y')
     start     = request.args.get('start')
     end       = request.args.get('end')
-    try:
-        threshold = safe_float(request.args.get('threshold', 0.06))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'threshold must be a number'}), 400
+    threshold = parse_finite_number(request.args.get('threshold'), 'threshold', 0.06)
 
     if threshold <= 0 or threshold > 1:
         return jsonify({'error': 'threshold must be between 0 and 1'}), 400
@@ -1079,10 +1092,7 @@ def simulate():
     """Simulate a shock on one of the 4 core assets."""
     body      = request.get_json(silent=True) or {}
     asset     = body.get('asset', 'BrentOil')
-    try:
-        shock_pct = safe_float(body.get('shock_pct', 10))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'shock_pct must be a number'}), 400
+    shock_pct = parse_finite_number(body.get('shock_pct', 10), 'shock_pct', 10)
 
     if shock_pct < -100 or shock_pct > 100:
         return jsonify({'error': 'shock_pct must be between -100 and 100'}), 400
@@ -1090,11 +1100,8 @@ def simulate():
     start     = body.get('start')
     end       = body.get('end')
     mode      = body.get('mode', 'historical')
-    try:
-        threshold = safe_float(body.get('threshold', 0.06))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'threshold must be a number'}), 400
-    if threshold is None or threshold <= 0 or threshold > 1:
+    threshold = parse_finite_number(body.get('threshold', 0.06), 'threshold', 0.06)
+    if threshold <= 0 or threshold > 1:
         return jsonify({'error': 'threshold must be between 0 and 1'}), 400
     detection_mode = body.get('detection_mode', 'z_score')
     if detection_mode not in ('fixed_pct', 'z_score'):
