@@ -210,7 +210,7 @@ export default function AssetDetail({ mode, setMode }) {
               { label: 'Current Price',  value: `${priceData.currency === 'INR' ? '₹' : '$'}${formatPrice(priceData.current_price)}`, highlight: true },
               { label: 'Total Return',   value: formatPct(priceData.total_return_pct) },
               { label: 'Win Days %',     value: probData ? `${probData.probability_positive_pct}%` : '—' },
-              { label: 'Annualized Vol', value: probData ? `${probData.annualized_volatility_pct}%` : '—' },
+              { label: 'Annualized Vol', value: probData && probData.annualized_volatility_pct != null ? `${probData.annualized_volatility_pct}%` : 'Not enough data' },
               { label: '30-day Trend',   value: probData ? formatPct(probData.trend_30d_pct) : '—' },
             ].map(s => (
               <div key={s.label} className="panel-card" style={{ padding: '14px' }}>
