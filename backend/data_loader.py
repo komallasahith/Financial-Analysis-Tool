@@ -2,6 +2,7 @@ import ast
 import json
 import logging
 import os
+import time
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -48,9 +49,11 @@ DEFAULT_TICKERS = {
 
 HISTORICAL_TTL_SECONDS = int(os.getenv('CACHE_TTL_SECONDS', '86400'))
 LIVE_TTL_SECONDS = int(os.getenv('LIVE_CACHE_TTL_SECONDS', '300'))
+FETCH_COOLDOWN_SECONDS = int(os.getenv('PRICE_FETCH_COOLDOWN_SECONDS', '300'))
 MASTER_CACHE_KEY = "prices_master_10y"
 
-_DATA_INFO = {'source': None, 'as_of': None, 'from_snapshot': False}
+_DATA_INFO = {'source': None, 'as_of': None, 'from_snapshot': False, 'from_fallback': False}
+_fetch_failed_until = 0.0
 
 
 def get_last_data_info():
@@ -58,17 +61,31 @@ def get_last_data_info():
     return dict(_DATA_INFO)
 
 
-def _set_data_info(df, source):
-    as_of = None
+def _oldest_last_date(df):
     try:
-        if df is not None and len(df.index) > 0:
-            as_of = str(df.index.max())[:10]
+        if df is None or len(df.index) == 0:
+            return None
+        if isinstance(df.columns, pd.MultiIndex) and 'Close' in set(df.columns.get_level_values(0)):
+            closes = df['Close']
+            last_dates = []
+            for col in closes.columns:
+                series = closes[col].dropna()
+                if not series.empty:
+                    last_dates.append(series.index.max())
+            if last_dates:
+                return str(min(last_dates))[:10]
+        return str(df.index.max())[:10]
     except Exception:
-        as_of = None
+        return None
+
+
+def _set_data_info(df, source, fallback=False):
+    as_of = _oldest_last_date(df)
     _DATA_INFO.update({
         'source': source,
         'as_of': as_of,
         'from_snapshot': source == 'snapshot',
+        'from_fallback': bool(fallback or source in ('snapshot', 'stale', 'partial')),
     })
 
 
@@ -338,6 +355,23 @@ def _is_valid_master(df, tickers):
     return True
 
 
+def _valid_close_symbols(df, tickers):
+    if df is None or df.empty or not isinstance(df.columns, pd.MultiIndex):
+        return set()
+    df = _ensure_price_first(df)
+    try:
+        if 'Close' not in set(df.columns.get_level_values(0)):
+            return set()
+        close = df['Close']
+    except Exception:
+        return set()
+    valid = set()
+    for symbol in tickers.values():
+        if symbol in close.columns and not close[symbol].dropna().empty:
+            valid.add(symbol)
+    return valid
+
+
 def _fetch_master(tickers):
     symbols = list(tickers.values())
     start, end = _master_bounds()
@@ -357,10 +391,46 @@ def _fetch_master(tickers):
         logger.warning(f"Yahoo master download failed: {e}")
         return None
     df = _ensure_price_first(df)
-    if not _is_valid_master(df, tickers):
-        logger.warning("Yahoo master download was empty or partial; not caching it")
+    valid = _valid_close_symbols(df, tickers)
+    if not valid:
+        logger.warning("Yahoo master download was empty; not caching it")
         return None
+    if len(valid) < len(set(tickers.values())):
+        logger.warning(
+            "Yahoo master download was partial (%d/%d symbols); will fill missing symbols from cache",
+            len(valid), len(set(tickers.values())),
+        )
     return df
+
+
+def _merge_masters(primary, secondary, tickers):
+    """Fill only missing symbols in primary from secondary; keep primary values."""
+    if primary is None or primary.empty:
+        return secondary
+    if secondary is None or secondary.empty:
+        return primary
+    primary = _ensure_price_first(primary)
+    secondary = _ensure_price_first(secondary)
+    valid = _valid_close_symbols(primary, tickers)
+    missing = [sym for sym in tickers.values() if sym not in valid]
+    if not missing:
+        return primary
+    index = primary.index.union(secondary.index).sort_values()
+    drop_cols = []
+    if isinstance(primary.columns, pd.MultiIndex):
+        drop_cols = [c for c in primary.columns if len(c) > 1 and c[1] in missing]
+    keep_cols = [c for c in primary.columns if c not in drop_cols]
+    parts = [primary[keep_cols].reindex(index=index)]
+    fields = ['Open', 'High', 'Low', 'Close', 'Volume']
+    for sym in missing:
+        cols = [(field, sym) for field in fields if (field, sym) in secondary.columns]
+        if cols:
+            parts.append(secondary[cols].reindex(index=index))
+    if len(parts) == 1:
+        return primary
+    merged = pd.concat(parts, axis=1).sort_index()
+    _report_timezone_naive(merged)
+    return merged
 
 
 def get_price_data(start_date=None, end_date=None, mode="historical", tickers=None):
@@ -368,6 +438,7 @@ def get_price_data(start_date=None, end_date=None, mode="historical", tickers=No
     Fetch a wide dataset once and cache it, then slice per request.
     Live mode uses a short cache; partial/empty downloads are never cached.
     """
+    global _fetch_failed_until
     if tickers is None:
         tickers = DEFAULT_TICKERS
 
@@ -376,23 +447,55 @@ def get_price_data(start_date=None, end_date=None, mode="historical", tickers=No
     if _is_valid_master(master, tickers):
         _set_data_info(master, 'cache')
     else:
-        master = _fetch_master(tickers)
-        if master is not None:
-            save_to_cache(MASTER_CACHE_KEY, master)
+        downloaded = None
+        stale = None
+        snapshot = None
+        if time.monotonic() >= _fetch_failed_until:
+            downloaded = _fetch_master(tickers)
+            if downloaded is None:
+                _fetch_failed_until = time.monotonic() + FETCH_COOLDOWN_SECONDS
+                logger.warning(
+                    "Yahoo master download failed; not retrying for %s seconds",
+                    FETCH_COOLDOWN_SECONDS,
+                )
+            else:
+                _fetch_failed_until = 0.0
+        else:
+            logger.info("Skipping Yahoo download during failure cooldown")
+
+        if downloaded is not None and _is_valid_master(downloaded, tickers):
+            save_to_cache(MASTER_CACHE_KEY, downloaded)
+            master = downloaded
             _set_data_info(master, 'yahoo')
         else:
             stale = load_from_cache(MASTER_CACHE_KEY, max_age_seconds=None)
-            if _is_valid_master(stale, tickers):
-                logger.info("Serving last good master cache after failed download")
-                master = stale
-                _set_data_info(master, 'cache')
-            else:
-                snapshot = _load_snapshot_master(tickers)
-                if snapshot is None or snapshot.empty:
-                    raise ValueError("No price data available — Yahoo Finance returned nothing")
-                logger.info("Serving offline snapshot fallback")
-                master = snapshot
-                _set_data_info(master, 'snapshot')
+            if not _is_valid_master(stale, tickers):
+                stale = None
+
+            master = None
+            if downloaded is not None:
+                merged = _merge_masters(downloaded, stale, tickers)
+                if _valid_close_symbols(merged, tickers) != set(tickers.values()):
+                    snapshot = _load_snapshot_master(tickers)
+                    merged = _merge_masters(merged, snapshot, tickers)
+                if _valid_close_symbols(merged, tickers):
+                    logger.info("Serving partial download filled from cached data")
+                    master = merged
+                    _set_data_info(master, 'partial', fallback=True)
+
+            if master is None:
+                if stale is not None:
+                    logger.info("Serving last good master cache after failed download")
+                    master = stale
+                    _set_data_info(master, 'stale', fallback=True)
+                else:
+                    if snapshot is None:
+                        snapshot = _load_snapshot_master(tickers)
+                    if snapshot is None or snapshot.empty:
+                        raise ValueError("No price data available — Yahoo Finance returned nothing")
+                    logger.info("Serving offline snapshot fallback")
+                    master = snapshot
+                    _set_data_info(master, 'snapshot', fallback=True)
 
     master = _report_timezone_naive(master)
 

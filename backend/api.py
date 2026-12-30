@@ -11,7 +11,7 @@ import math
 import os
 import sys
 import traceback
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 
 from flask import Flask, jsonify, request
 from flask_cors import CORS
@@ -333,11 +333,16 @@ def monthly_returns_from_close(close: pd.Series) -> pd.Series:
     return monthly.pct_change().dropna() * 100
 
 
+MIN_SHOCK_EVENTS = 5
+SIMULATOR_MIN_YEARS = 5
+
+
 def data_meta() -> dict:
     info = get_last_data_info()
     return {
         'data_as_of': info.get('as_of'),
         'from_snapshot': bool(info.get('from_snapshot')),
+        'from_fallback': bool(info.get('from_fallback')),
     }
 
 
@@ -542,10 +547,18 @@ def get_summary():
         except ValueError:
             hist_start = start
 
+    # Load the shared price table once for this request, then slice per ticker.
+    from data_loader import get_price_data
+    master = get_price_data(start_date=hist_start, end_date=end, mode=mode)
+    master_cols = master.columns.get_level_values(1) if isinstance(master.columns, pd.MultiIndex) else []
+
     results = []
     for name, ticker in TICKERS.items():
         try:
-            df = fetch_ticker_df(ticker, period=period, mode=mode, start=hist_start, end=end)
+            if isinstance(master.columns, pd.MultiIndex) and ticker in master_cols:
+                df = master.xs(ticker, level=1, axis=1)
+            else:
+                continue
             df = flatten_columns(df)
             if df.empty or 'Close' not in df.columns:
                 continue
@@ -1020,15 +1033,16 @@ def get_shocks():
     if not shocks.empty:
         shocks['Date'] = shocks['Date'].astype(str)
 
+    meta = data_meta()
     result = {
         'mode': mode,
         'threshold': threshold,
         'detection_mode': detection_mode,
         'total_shocks': len(shocks),
         'shocks': shocks.to_dict(orient='records') if not shocks.empty else [],
-        **data_meta(),
+        **meta,
     }
-    if mode == 'historical':
+    if mode == 'historical' and not meta['from_snapshot'] and not meta['from_fallback']:
         _save_cache(cache_key, result)
 
     return jsonify(result)
@@ -1072,14 +1086,15 @@ def get_propagation():
         if src in matrix and tgt in matrix[src]:
             matrix[src][tgt] = round(safe_float(row['Avg_Impact']) * 100, 4)
 
+    meta = data_meta()
     result = {
         'mode': mode,
         'summary': summary.to_dict(orient='records'),
         'heatmap_matrix': matrix,
         'assets': assets,
-        **data_meta(),
+        **meta,
     }
-    if mode == 'historical':
+    if mode == 'historical' and not meta['from_snapshot'] and not meta['from_fallback']:
         _save_cache(cache_key, result)
 
     return jsonify(result)
@@ -1090,7 +1105,13 @@ def get_propagation():
 @safe_endpoint
 def simulate():
     """Simulate a shock on one of the 4 core assets."""
-    body      = request.get_json(silent=True) or {}
+    raw_body = request.get_data(as_text=True)
+    if raw_body and raw_body.strip():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'error': 'Request body must be a JSON object'}), 400
+    else:
+        body = {}
     asset     = body.get('asset', 'BrentOil')
     shock_pct = parse_finite_number(body.get('shock_pct', 10), 'shock_pct', 10)
 
@@ -1110,7 +1131,22 @@ def simulate():
     if asset not in CORE_ASSETS:
         return jsonify({'error': f'Simulation only supports: {CORE_ASSETS}'}), 400
 
-    df = fetch_core_closes(period=period, mode=mode, start=start, end=end)
+    # Scenarios always look back at least five years so each result has
+    # enough historical shock events behind it.
+    today = date.today()
+    try:
+        min_start = today.replace(year=today.year - SIMULATOR_MIN_YEARS)
+    except ValueError:
+        min_start = today.replace(year=today.year - SIMULATOR_MIN_YEARS, day=28)
+    if start:
+        try:
+            effective_start = min(datetime.strptime(start, '%Y-%m-%d').date(), min_start).isoformat()
+        except ValueError:
+            effective_start = min_start.isoformat()
+    else:
+        effective_start = min_start.isoformat()
+
+    df = fetch_core_closes(period=period, mode=mode, start=effective_start, end=end)
     if df is None or df.empty:
         raise ValueError("No price data available — Yahoo Finance returned nothing")
 
@@ -1120,9 +1156,10 @@ def simulate():
     direction = 'Positive' if shock_pct >= 0 else 'Negative'
     message = None
     impacts = []
+    shock_count = 0
 
     if shocks.empty:
-        message = 'No historical shocks were detected for the selected period and criteria, so no scenario can be simulated.'
+        message = 'Not enough history: no historical shocks were detected for the selected period and criteria, so no scenario can be simulated.'
     else:
         propagation = analyze_shock_propagation(processed, shocks)
         summary = summarize_propagation(propagation, include_direction=True)
@@ -1132,8 +1169,14 @@ def simulate():
         source_shocks = shocks[
             (shocks['Asset'] == asset) & (shocks['Shock_Type'] == direction)
         ]
+        shock_count = int(len(source_shocks))
         if source_shocks.empty:
-            message = f'No historical {direction.lower()} shocks were detected for {asset} in the selected period.'
+            message = f'Not enough history: no historical {direction.lower()} shocks were detected for {asset} in the selected period.'
+        elif shock_count < MIN_SHOCK_EVENTS:
+            message = (
+                f'Not enough history: only {shock_count} historical {direction.lower()} shock '
+                f'events were found for {asset}. At least {MIN_SHOCK_EVENTS} are needed.'
+            )
         elif asset not in rel_map:
             message = f'No propagation relationships were found for {direction.lower()} shocks in {asset}.'
         else:
@@ -1144,16 +1187,39 @@ def simulate():
             if 'error' in raw:
                 message = raw['error']
             else:
-                impacts = [
-                    {
-                        'target': k,
-                        'impact_pct': round(v * 100, 4),
-                        'direction': 'Positive' if v > 0 else 'Negative',
-                    }
-                    for k, v in raw.items() if k != 'error'
-                ]
+                prop_dir = propagation
+                if 'Direction' in propagation.columns:
+                    prop_dir = propagation[propagation['Direction'] == direction]
+                target_counts = (
+                    prop_dir[prop_dir['Source_Asset'] == asset]
+                    .groupby('Target_Asset').size().to_dict()
+                )
+                for k, v in raw.items():
+                    if k == 'error':
+                        continue
+                    events = int(target_counts.get(k, 0))
+                    if events < MIN_SHOCK_EVENTS:
+                        impacts.append({
+                            'target': k,
+                            'impact_pct': None,
+                            'direction': None,
+                            'shock_events': events,
+                            'message': 'Not enough history',
+                        })
+                    else:
+                        impacts.append({
+                            'target': k,
+                            'impact_pct': round(v * 100, 4),
+                            'direction': 'Positive' if v > 0 else 'Negative',
+                            'shock_events': events,
+                        })
                 if not impacts:
                     message = f'No propagation relationships were found for {direction.lower()} shocks in {asset}.'
+                elif all(i['impact_pct'] is None for i in impacts):
+                    message = (
+                        f'Not enough history: each target needs at least {MIN_SHOCK_EVENTS} '
+                        f'historical {direction.lower()} shock events.'
+                    )
 
     return jsonify({
         'source_asset': asset,
@@ -1164,6 +1230,9 @@ def simulate():
         'direction': direction,
         'message': message,
         'impacts': impacts,
+        'shock_count': shock_count,
+        'min_shock_events': MIN_SHOCK_EVENTS,
+        'data_start': effective_start,
         **data_meta(),
     })
 
