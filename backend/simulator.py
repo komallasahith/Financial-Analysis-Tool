@@ -17,6 +17,22 @@ def build_relationship_map(summary_df):
     return relation_map
 
 
+def build_directional_relationship_maps(summary_df):
+    """Build separate source -> target maps for positive and negative shocks."""
+    maps = {'Positive': {}, 'Negative': {}}
+
+    for _, row in summary_df.iterrows():
+        source = row['Source_Asset']
+        target = row['Target_Asset']
+        impact = row['Avg_Impact']
+        direction = row.get('Direction', 'Positive')
+        if direction not in maps:
+            maps[direction] = {}
+        maps[direction].setdefault(source, {})[target] = impact
+
+    return maps
+
+
 def simulate_shock(relation_map, asset, shock_value, baseline=None):
     if asset not in relation_map:
         return {"error": "Asset not found"}

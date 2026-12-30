@@ -28,11 +28,13 @@ For close price $P_t$:
 
 ## Propagation
 
-For each shock on date $T$, the same-day row is excluded. The model examines the next three available trading rows and calculates the mean target return. A shock near the end of the dataset is excluded unless the complete three-row window exists. Missing target columns or all-missing target windows are skipped. The current propagation map uses NIFTY, Gold, Silver, and BrentOil as its core targets.
+Returns and rolling volatility are calculated per asset on its own trading days. Return, volatility, and normalized series are not forward-filled, so weekend crypto rows do not create fake 0% returns for assets that did not trade.
+
+For each shock on date $T$, the same-day row is excluded. The model examines the target asset's next three trading days and calculates the mean target return. A shock near the end of the dataset is excluded unless the target has a complete three-day trading window. Missing target columns or all-missing target windows are skipped. Positive and negative shocks are summarized separately, so up and down shocks are never averaged together. The current propagation map uses NIFTY, Gold, Silver, and BrentOil as its core assets.
 
 ## Scenarios
 
-A requested shock is scaled against the median absolute return of detected shocks in the selected dataset. The observed historical relationship is multiplied by the requested shock divided by that baseline. This is a transparent sensitivity exercise, not a predictive model.
+The simulator uses the same z-score shock detection as the cross-asset view by default. A requested positive shock uses the positive-shock propagation map, and a requested negative shock uses the negative-shock propagation map. The observed impact is multiplied by the requested shock magnitude divided by the median absolute shock size of the source asset in that same direction. A direction with no detected shocks returns a clear message instead of an empty result. This is a transparent sensitivity exercise, not a predictive model.
 
 ## Validation and limitations
 

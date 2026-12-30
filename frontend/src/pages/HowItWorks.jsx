@@ -11,7 +11,7 @@ const STEPS = [
   {
     number: '02',
     title: 'Build features',
-    text: 'The pipeline calculates daily returns, rolling annualized volatility, and normalized price series. These features make assets with very different price scales comparable.',
+    text: 'The pipeline calculates daily returns, rolling annualized volatility, and normalized price series on each asset\'s own trading days. Return columns are not forward-filled across market closures.',
   },
   {
     number: '03',
@@ -21,12 +21,12 @@ const STEPS = [
   {
     number: '04',
     title: 'Measure propagation',
-    text: 'For each shock, the model checks the following trading days and measures average movement in the other core assets. Incomplete future windows are excluded from the comparison.',
+    text: 'For each shock, the model checks the target asset\'s next three trading days and measures average movement. Positive and negative shocks are kept in separate maps, and incomplete future windows are excluded.',
   },
   {
     number: '05',
     title: 'Explore scenarios',
-    text: 'The scenario lab scales observed historical relationships to a user-selected shock. Results are illustrative historical relationships, not forecasts or trading signals.',
+    text: 'The scenario lab uses the same z-score shock detection as the cross-asset view. It selects the matching positive or negative map and scales by the median shock size for that source asset and direction.',
   },
 ];
 
@@ -100,8 +100,8 @@ export default function HowItWorks() {
             <div><strong>Annualized volatility</strong><code>std(daily returns, 30-day window) x sqrt(252)</code><p>The rolling standard deviation is scaled to an approximate trading year.</p></div>
             <div><strong>Normalized price</strong><code>close / first close x 100</code><p>Every series starts at 100 so relative performance can be compared visually.</p></div>
             <div><strong>Z-score shock</strong><code>daily return / rolling standard deviation</code><p>The default rolling window is 60 observations with a minimum of 20; the default alert level is 3 standard deviations.</p></div>
-            <div><strong>Propagation impact</strong><code>mean(target returns during the next 3 trading rows)</code><p>The shock day itself is excluded, and a partial future window is not included.</p></div>
-            <div><strong>Scenario scaling</strong><code>historical impact x requested shock / median detected shock</code><p>The baseline is derived from detected shocks in the selected dataset, not a fixed 6% assumption.</p></div>
+            <div><strong>Propagation impact</strong><code>mean(target returns on its next 3 trading days)</code><p>The shock day itself is excluded, and a partial future window is not included. Positive and negative shocks are summarized separately.</p></div>
+            <div><strong>Scenario scaling</strong><code>paper impact for matching direction x |requested shock| / median |same-direction shocks in source asset|</code><p>The simulator uses z-score detection by default. A negative input uses the negative-shock map and scales by negative shocks of the same source asset, so the sign is not flipped twice.</p></div>
           </div>
         </section>
 

@@ -26,7 +26,7 @@ export default function ShockSimulator({ mode, setMode }) {
     setError(null);
     setLoading(true);
     try {
-      const data = await api.simulate(asset, parseFloat(shockPct), mode, startDate, endDate);
+      const data = await api.simulate(asset, parseFloat(shockPct), mode, startDate, endDate, 0.06, 'z_score');
       setResult({ ...data, investAmount: Number(investAmount) });
     } catch (e) {
       setError('Simulation failed: ' + e.message);
@@ -133,6 +133,14 @@ export default function ShockSimulator({ mode, setMode }) {
               Scenario results
             </div>
 
+            {result.message && (
+              <div className="panel-card" style={{ padding: 20, color: 'var(--text-secondary)', fontSize: '0.85rem', lineHeight: 1.6 }}>
+                {result.message}
+              </div>
+            )}
+
+            {impacts.length > 0 && (
+              <>
             <div className="panel-card" style={{ padding: 20 }}>
               <div style={{ display: 'grid', gap: 18, gridTemplateColumns: 'repeat(auto-fit, minmax(200px,1fr))' }}>
                 <div>
@@ -213,6 +221,8 @@ export default function ShockSimulator({ mode, setMode }) {
                 ))}
               </ul>
             </div>
+              </>
+            )}
           </div>
         )}
       </TerminalWindow>

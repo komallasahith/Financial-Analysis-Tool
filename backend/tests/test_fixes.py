@@ -11,6 +11,9 @@ ROOT_DIR = BACKEND_DIR.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 import api  # noqa: E402
+import features  # noqa: E402
+import propagation_model  # noqa: E402
+import simulator  # noqa: E402
 
 
 @pytest.fixture
@@ -58,3 +61,167 @@ def test_asset_detail_uses_one_volatility_name_and_returns_suggestion(monkeypatc
     assert prob['annualized_volatility_pct'] is not None
     assert isinstance(prob['suggestion'], dict)
     assert prob['suggestion']['risk_level'] in ('Low', 'Medium', 'High')
+
+
+# Phase 2 ------------------------------------------------------------------
+
+def test_features_use_each_assets_own_trading_days_and_do_not_ffill_returns():
+    idx = pd.date_range('2024-01-01', periods=60, freq='D')
+    crypto = pd.Series(np.arange(100, 160, dtype=float), index=idx)
+    stock_days = pd.bdate_range('2024-01-01', periods=42)
+    stock = pd.Series(np.arange(100, 205, 2.5), index=stock_days).reindex(idx)
+    prices = pd.DataFrame({'Bitcoin': crypto, 'Gold': stock})
+
+    out = features.process_price_data(prices)
+
+    sat = pd.Timestamp('2024-01-06')
+    mon = pd.Timestamp('2024-01-08')
+    fri = pd.Timestamp('2024-01-05')
+    assert pd.isna(out.loc[sat, 'Gold_returns'])
+    assert pd.isna(out.loc[sat, 'Gold_volatility'])
+    assert out.loc[mon, 'Gold_returns'] == pytest.approx(stock.loc[mon] / stock.loc[fri] - 1)
+
+    own_returns = stock.dropna() / stock.dropna().shift(1) - 1
+    own_vol = own_returns.rolling(30).std() * np.sqrt(252)
+    check_date = pd.Timestamp('2024-02-23')
+    assert out.loc[check_date, 'Gold_volatility'] == pytest.approx(own_vol.loc[check_date])
+
+
+def test_propagation_uses_targets_next_three_trading_days():
+    idx = pd.to_datetime(['2024-01-05', '2024-01-06', '2024-01-07', '2024-01-08', '2024-01-09', '2024-01-10'])
+    df = pd.DataFrame({
+        'Bitcoin_returns': [np.nan, 0.10, 0.0, 0.0, 0.0, 0.0],
+        'Gold_returns': [np.nan, np.nan, np.nan, 0.01, 0.02, 0.03],
+    }, index=idx)
+    shocks = pd.DataFrame([{'Date': pd.Timestamp('2024-01-06'), 'Asset': 'Bitcoin', 'Return': 0.10, 'Shock_Type': 'Positive'}])
+
+    result = propagation_model.analyze_shock_propagation(df, shocks, window=3)
+
+    assert len(result) == 1
+    assert result.iloc[0]['Target_Asset'] == 'Gold'
+    assert result.iloc[0]['Avg_Impact'] == pytest.approx(0.02)
+
+
+def test_fetch_core_closes_restricts_to_four_core_assets(monkeypatch):
+    import data_loader
+    idx = pd.bdate_range('2024-01-01', periods=5)
+    master = pd.DataFrame({
+        'NIFTY': [1, 2, 3, 4, 5],
+        'Gold': [1, 2, 3, 4, 5],
+        'Silver': [1, 2, 3, 4, 5],
+        'BrentOil': [1, 2, 3, 4, 5],
+        'Apple': [1, 2, 3, 4, 5],
+    }, index=idx)
+    monkeypatch.setattr(data_loader, 'get_price_data', lambda **kwargs: master)
+
+    closes = api.fetch_core_closes(period='1y', mode='historical')
+
+    assert list(closes.columns) == ['NIFTY', 'Gold', 'Silver', 'BrentOil']
+
+
+def build_simulator_closes(with_shocks=True):
+    n = 100
+    idx = pd.bdate_range('2024-01-01', periods=n)
+    base = np.tile([0.001, -0.001], n // 2)
+    r_nifty = base.copy()
+    r_gold = np.tile([0.0005, -0.0005], n // 2)
+    r_silver = np.tile([0.0003, -0.0003], n // 2)
+    r_brent = np.tile([0.0004, -0.0004], n // 2)
+    if with_shocks:
+        r_nifty[50] = 0.03
+        r_gold[51:54] = 0.01
+        r_nifty[70] = -0.05
+        r_gold[71:74] = -0.02
+    closes = pd.DataFrame({
+        'NIFTY': 100 * np.cumprod(1 + r_nifty),
+        'Gold': 100 * np.cumprod(1 + r_gold),
+        'Silver': 100 * np.cumprod(1 + r_silver),
+        'BrentOil': 100 * np.cumprod(1 + r_brent),
+    }, index=idx)
+    return closes
+
+
+def test_simulator_defaults_to_z_score_and_uses_directional_maps(monkeypatch, client):
+    closes = build_simulator_closes(with_shocks=True)
+    monkeypatch.setattr(api, 'fetch_core_closes', lambda **kwargs: closes)
+
+    pos = client.post('/api/simulate', json={'asset': 'NIFTY', 'shock_pct': 3})
+    assert pos.status_code == 200
+    pos_data = pos.get_json()
+    assert pos_data['detection_mode'] == 'z_score'
+    gold_pos = next(i for i in pos_data['impacts'] if i['target'] == 'Gold')
+    assert gold_pos['impact_pct'] == pytest.approx(1.0, abs=0.1)
+
+    neg = client.post('/api/simulate', json={'asset': 'NIFTY', 'shock_pct': -5})
+    assert neg.status_code == 200
+    neg_data = neg.get_json()
+    assert neg_data['direction'] == 'Negative'
+    gold_neg = next(i for i in neg_data['impacts'] if i['target'] == 'Gold')
+    assert gold_neg['impact_pct'] == pytest.approx(-2.0, abs=0.1)
+
+
+def test_simulator_reports_message_when_no_shocks(monkeypatch, client):
+    closes = build_simulator_closes(with_shocks=False)
+    monkeypatch.setattr(api, 'fetch_core_closes', lambda **kwargs: closes)
+
+    res = client.post('/api/simulate', json={'asset': 'NIFTY', 'shock_pct': 5})
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data['impacts'] == []
+    assert data['message'] and 'No historical shocks' in data['message']
+
+
+def test_directional_relationship_maps_are_separate():
+    summary = pd.DataFrame([
+        {'Source_Asset': 'A', 'Target_Asset': 'B', 'Avg_Impact': 0.01, 'Direction': 'Positive'},
+        {'Source_Asset': 'A', 'Target_Asset': 'B', 'Avg_Impact': -0.02, 'Direction': 'Negative'},
+    ])
+    maps = simulator.build_directional_relationship_maps(summary)
+    assert maps['Positive']['A']['B'] == 0.01
+    assert maps['Negative']['A']['B'] == -0.02
+
+
+def test_monthly_returns_shared_month_end_calculation(monkeypatch, client):
+    idx = pd.bdate_range('2023-12-15', '2024-04-15')
+    closes = pd.Series(100 + np.arange(len(idx)) * 0.3 + np.sin(np.arange(len(idx))) * 2, index=idx)
+    df = pd.DataFrame({'Open': closes, 'High': closes, 'Low': closes, 'Close': closes, 'Volume': 1})
+    monkeypatch.setattr(api, 'fetch_ticker_df', lambda *args, **kwargs: df)
+
+    detail = client.get('/api/asset-detail?asset=Gold&period=2y').get_json()['monthly_returns']
+    monthly = client.get('/api/monthly-returns?asset=Gold&period=2y').get_json()
+
+    expected = closes.resample('ME').last().dropna().pct_change().dropna() * 100
+    assert detail['months'] == monthly['months'] == [str(d)[:7] for d in expected.index]
+    assert detail['returns'] == monthly['returns']
+    assert detail['returns'] == [round(float(v), 2) for v in expected.values]
+
+
+def test_under_30_returns_returns_null_volatility_and_trend(monkeypatch, client):
+    closes = [100 + i for i in range(10)]
+    df = make_ohlc(closes)
+    monkeypatch.setattr(api, 'fetch_ticker_df', lambda *args, **kwargs: df)
+
+    detail = client.get('/api/asset-detail?asset=Gold&period=1mo').get_json()['probability']
+    assert detail['annualized_volatility_pct'] is None
+    assert detail['trend_30d_pct'] is None
+    assert detail['suggestion'] is None
+
+    prob = client.get('/api/probability?asset=Gold&period=1mo').get_json()
+    assert prob['annualized_volatility_pct'] is None
+    assert prob['trend_30d_pct'] is None
+    assert prob['suggestion'] is None
+
+
+def test_summary_fetches_earlier_history_so_all_assets_appear(monkeypatch, client):
+    starts = []
+
+    def fake_fetch(ticker, period='1y', mode='historical', start=None, end=None):
+        starts.append(start)
+        return make_ohlc([100 + i * 0.1 for i in range(80)])
+
+    monkeypatch.setattr(api, 'fetch_ticker_df', fake_fetch)
+
+    res = client.get('/api/summary?period=1d&start=2024-03-10&end=2024-03-11')
+    assert res.status_code == 200
+    assert len(res.get_json()['assets']) == 26
+    assert starts and all(s <= '2024-01-10' for s in starts)

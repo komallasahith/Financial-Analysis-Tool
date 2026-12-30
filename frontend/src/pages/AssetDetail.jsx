@@ -211,7 +211,7 @@ export default function AssetDetail({ mode, setMode }) {
               { label: 'Total Return',   value: formatPct(priceData.total_return_pct) },
               { label: 'Win Days %',     value: probData ? `${probData.probability_positive_pct}%` : '—' },
               { label: 'Annualized Vol', value: probData && probData.annualized_volatility_pct != null ? `${probData.annualized_volatility_pct}%` : 'Not enough data' },
-              { label: '30-day Trend',   value: probData ? formatPct(probData.trend_30d_pct) : '—' },
+              { label: '30-day Trend',   value: probData && probData.trend_30d_pct != null ? formatPct(probData.trend_30d_pct) : 'Not enough data' },
             ].map(s => (
               <div key={s.label} className="panel-card" style={{ padding: '14px' }}>
                 <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: 6, textTransform: 'uppercase' }}>

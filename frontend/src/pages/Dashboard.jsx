@@ -78,6 +78,8 @@ export default function Dashboard({ mode, setMode }) {
     }
   }, [period, customRange, today]);
 
+  const formatVol = (v) => (v == null ? 'Not enough data' : `${Number(v).toFixed(2)}%`);
+
   const handleExportCSV = () => {
     if (!data?.assets?.length) {
       alert('No data to export.');
@@ -90,7 +92,7 @@ export default function Dashboard({ mode, setMode }) {
       a.price,
       a.change_pct.toFixed(2),
       a.week_change_pct.toFixed(2),
-      a.volatility_pct.toFixed(2),
+      a.volatility_pct == null ? '' : a.volatility_pct.toFixed(2),
     ]);
     exportToCSV(`marketpulse-dashboard-${toLocalDate()}.csv`, headers, rows);
   };
@@ -176,16 +178,18 @@ export default function Dashboard({ mode, setMode }) {
                         {changeSign}{asset.change_pct.toFixed(2)}%
                       </td>
                       <td>
-                        <span style={{ marginRight: 8 }}>{asset.volatility_pct.toFixed(2)}%</span>
-                        <div className="progress-bar-container">
-                          <div 
-                            className="progress-bar-fill" 
-                            style={{ 
-                              width: `${Math.min(asset.volatility_pct, 100)}%`,
-                              background: asset.volatility_pct > 30 ? 'var(--red)' : asset.volatility_pct > 15 ? 'var(--gold)' : 'var(--green)'
-                            }} 
-                          />
-                        </div>
+                        <span style={{ marginRight: 8 }}>{formatVol(asset.volatility_pct)}</span>
+                        {asset.volatility_pct != null && (
+                          <div className="progress-bar-container">
+                            <div 
+                              className="progress-bar-fill" 
+                              style={{ 
+                                width: `${Math.min(asset.volatility_pct, 100)}%`,
+                                background: asset.volatility_pct > 30 ? 'var(--red)' : asset.volatility_pct > 15 ? 'var(--gold)' : 'var(--green)'
+                              }} 
+                            />
+                          </div>
+                        )}
                       </td>
                       <td>{getSystemLogic(asset.change_pct)}</td>
                       <td>
@@ -218,7 +222,7 @@ export default function Dashboard({ mode, setMode }) {
                       </div>
                       <div className="mac-body">
                         <div className="mac-delta" style={{ color: changeColor, fontWeight: 'bold' }}>{changeSign}{asset.change_pct.toFixed(2)}%</div>
-                        <div className="mac-vol">Vol: {asset.volatility_pct.toFixed(2)}%</div>
+                        <div className="mac-vol">Vol: {formatVol(asset.volatility_pct)}</div>
                       </div>
                     </div>
                   )
@@ -249,7 +253,10 @@ export default function Dashboard({ mode, setMode }) {
             <div>
               <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>AVERAGE_VOLATILITY</div>
               <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--gold)' }}>
-                {(data.assets.reduce((s, a) => s + (a.volatility_pct || 0), 0) / data.assets.length).toFixed(2)}%
+                {(() => {
+                  const vols = data.assets.filter(a => a.volatility_pct != null);
+                  return vols.length ? `${(vols.reduce((s, a) => s + a.volatility_pct, 0) / vols.length).toFixed(2)}%` : 'Not enough data';
+                })()}
               </div>
             </div>
           </div>

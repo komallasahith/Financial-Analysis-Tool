@@ -60,7 +60,7 @@ export const api = {
   probability:    (asset, period = '1y', mode = 'historical', window = 60, start, end) => getWithParams('/probability', { asset, period, mode, window, start, end }),
   shocks:         (period = '1y', threshold = 0.06, mode = 'historical', start, end, detection_mode = 'fixed_pct') => getWithParams('/shocks', { period, threshold, mode, start, end, detection_mode }),
   propagation:    (period = '1y', threshold = 0.06, mode = 'historical', start, end, detection_mode = 'fixed_pct') => getWithParams('/propagation', { period, threshold, mode, start, end, detection_mode }),
-  simulate:       (asset, shock_pct, mode = 'historical', start, end, threshold = 0.06, detection_mode = 'fixed_pct') => post('/simulate', { asset, shock_pct, mode, start, end, threshold, detection_mode }),
+  simulate:       (asset, shock_pct, mode = 'historical', start, end, threshold = 0.06, detection_mode = 'z_score') => post('/simulate', { asset, shock_pct, mode, start, end, threshold, detection_mode }),
   verify:         (asset) => getWithParams('/verify', { asset }),
   algorithms:     () => get('/algorithms'),
   dataQuality:    (period = '1y', mode = 'historical', start, end) => getWithParams('/data-quality', { period, mode, start, end }),

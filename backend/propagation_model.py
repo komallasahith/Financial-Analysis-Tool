@@ -1,6 +1,9 @@
 import pandas as pd
 
 
+CORE_ASSETS = ['NIFTY', 'Gold', 'Silver', 'BrentOil']
+
+
 def analyze_shock_propagation(df, shocks, window=3):
     """
     Analyze how shocks propagate to other assets.
@@ -9,7 +12,7 @@ def analyze_shock_propagation(df, shocks, window=3):
     ----------
     df : processed dataframe
     shocks : detected shocks
-    window : number of days after shock
+    window : number of target trading days after shock
 
     Returns:
     -------
@@ -18,7 +21,9 @@ def analyze_shock_propagation(df, shocks, window=3):
     if df is None or df.empty:
         raise ValueError("No price data available — Yahoo Finance returned nothing")
 
-    assets = ['NIFTY', 'Gold', 'Silver', 'BrentOil']
+    assets = [asset for asset in CORE_ASSETS if f"{asset}_returns" in df.columns]
+    if not assets:
+        assets = [c[:-len('_returns')] for c in df.columns if c.endswith('_returns')]
 
     results = []
 
@@ -26,12 +31,8 @@ def analyze_shock_propagation(df, shocks, window=3):
 
         shock_date = shock['Date']
         source_asset = shock['Asset']
-
-        # Get future window (skip same day)
-        future = df.loc[shock_date:].iloc[1:window+1]
-
-        if len(future) < window:
-            continue
+        shock_return = shock.get('Return', 0)
+        direction = shock.get('Shock_Type') or ('Positive' if shock_return > 0 else 'Negative')
 
         for target in assets:
 
@@ -39,30 +40,48 @@ def analyze_shock_propagation(df, shocks, window=3):
                 continue
 
             col = f"{target}_returns"
-            if col not in future.columns or future[col].isna().all():
+            if col not in df.columns:
                 continue
 
-            # Average movement after shock
-            impact = future[col].mean()
+            # Use the target's own trading days and take its next `window`
+            # observations after the shock date.
+            target_returns = df[col].dropna()
+            future = target_returns[target_returns.index > shock_date].iloc[:window]
+
+            if len(future) < window:
+                continue
+
+            impact = future.mean()
 
             results.append({
                 'Shock_Date': shock_date,
                 'Source_Asset': source_asset,
                 'Target_Asset': target,
-                'Avg_Impact': impact
+                'Avg_Impact': impact,
+                'Direction': direction,
+                'Shock_Return': abs(shock_return),
             })
 
     return pd.DataFrame(results)
 
 
-def summarize_propagation(propagation_df):
+def summarize_propagation(propagation_df, include_direction=False):
     """
-    Average relationship between assets
-    """
+    Average relationship between assets.
 
+    With include_direction=True, positive and negative shocks are summarized
+    in separate rows so they never get averaged together.
+    """
     required = ['Source_Asset', 'Target_Asset', 'Avg_Impact']
     if propagation_df.empty:
-        return pd.DataFrame(columns=required)
+        columns = required + (['Direction'] if include_direction else [])
+        return pd.DataFrame(columns=columns)
+
+    if include_direction and 'Direction' in propagation_df.columns:
+        summary = propagation_df.groupby(
+            ['Source_Asset', 'Target_Asset', 'Direction']
+        )['Avg_Impact'].mean().reset_index()
+        return summary
 
     summary = propagation_df.groupby(
         ['Source_Asset', 'Target_Asset']
@@ -99,4 +118,3 @@ if __name__ == "__main__":
 
     print("\nCross-Asset Relationships:")
     print(summary)
-    
